@@ -1,734 +1,1621 @@
-'use strict';
+import { SECTIONS, QUESTIONS, REQUIRED_SCHEME_NUMS, BY_NUM } from './data/questions.js';
+import { BATTALION_COMPARISON, CONFUSE_PAIRS, NUMBERS_QUIZ, TACTICAL_SYMBOLS } from './data/tables.js';
+import { DIAGRAMS } from './diagrams/svgs.js';
 
-const view = document.querySelector('#view');
-const statusMessage = document.querySelector('#status');
-const hero = view.innerHTML.trim();
-const byId = new Map(questions.map((question, index) => [question.id, { ...question, number: index + 1 }]));
-const storageKey = 'tactics-study-progress-v1';
-const lessonStorageKey = 'tactics-study-lessons-v1';
-const gradeLabels = { low: 'Не вспомнил', mid: 'Ответил частично', high: 'Ответил уверенно' };
-const gradeTimes = { low: 'сегодня', mid: 'завтра', high: 'через несколько дней' };
-const intervals = [3, 7, 14, 30];
-const dateFormat = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'long' });
-let storageAvailable = true;
-let progress = loadProgress();
-const passedLessons = loadLessons();
-let practice = null;
-let ticket = null;
-let route = null;
-let cancelTimer = () => {};
+const STORAGE = {
+  progress: 'tactics-study-v2-progress',
+  schemes: 'tactics-study-v2-schemes',
+  last: 'tactics-study-v2-last',
+  deck: 'tactics-study-v2-ticket-deck',
+};
 
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, character => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]
+const INTERVALS = [3, 7, 14, 30];
+const GRADE_LABELS = { low: 'Забыл', mid: 'С подсказкой', high: 'Ответил сам' };
+
+let storageOk = true;
+let progress = loadJson(STORAGE.progress, {});
+let masteredSchemes = new Set(loadJson(STORAGE.schemes, []));
+let lastQuestionNum = Number(loadJson(STORAGE.last, 1)) || 1;
+let ticketUsed = new Set(loadJson(STORAGE.deck, []));
+
+// Состояние UI
+let catalogState = {
+  query: '',
+  section: 'all',
+  onlySchemes: false,
+  depth: 'short', // plan | short | detail
+  selectedNum: null,
+};
+
+// Состояние виджета диаграммы по svgId
+const diagramStates = new Map();
+
+// Состояние тренировки
+let practiceState = {
+  scope: 'all',
+  queue: [],
+  idx: 0,
+  showHint: false,
+  showAnswer: false,
+  doneCount: 0,
+  sessionStats: { low: 0, mid: 0, high: 0 },
+  timerSec: 90,
+  timerRunning: false,
+  timerHandle: null,
+};
+
+// Состояние тренажёра цифр
+let numbersState = {
+  idx: 0,
+  answered: null,
+  correct: 0,
+  total: 0,
+  order: NUMBERS_QUIZ.map((_, i) => i),
+};
+
+// Состояние билета
+let examState = {
+  mode: 'ticket', // ticket | cram15
+  size: 3,
+  timerMinutes: 15,
+  ticketNums: [],
+  phase: 'idle', // idle | prep | debrief | done
+  debriefIdx: 0,
+  debriefGrades: {},
+  debriefShowAnswer: false,
+  timerLeft: 0,
+  timerHandle: null,
+};
+
+// Модальный просмотрщик
+let zoomLevel = 1;
+const mainView = document.getElementById('main-view');
+const liveStatus = document.getElementById('live-status');
+const figureDialog = document.getElementById('figure-dialog');
+const figureStage = document.getElementById('figure-stage');
+const figureTitle = document.getElementById('figure-dialog-title');
+const figureCaption = document.getElementById('figure-dialog-caption');
+const settingsDialog = document.getElementById('settings-dialog');
+
+// ---- Хелперы хранения и текста ----
+function loadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    storageOk = false;
+    return fallback;
+  }
+}
+
+function saveJson(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    storageOk = false;
+  }
+}
+
+function esc(val) {
+  return String(val ?? '').replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
   ));
 }
 
-function dayKey(offset = 0, timestamp = Date.now()) {
-  const date = new Date(timestamp);
-  date.setDate(date.getDate() + offset);
-  const [year, month, day] = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+function norm(text) {
+  return String(text ?? '').toLowerCase().replaceAll('ё', 'е').trim();
 }
 
-function loadLessons() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(lessonStorageKey));
-    return new Set(Array.isArray(saved) ? saved.filter(id => lessons.some(lesson => lesson.id === id)) : []);
-  } catch {
-    return new Set();
-  }
+function dayKey(offset = 0, ts = Date.now()) {
+  const d = new Date(ts);
+  d.setDate(d.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function passLesson(id) {
-  passedLessons.add(id);
-  try { localStorage.setItem(lessonStorageKey, JSON.stringify([...passedLessons])); } catch {
-    storageAvailable = false;
-    view.querySelectorAll('.storage-warning').forEach(element => { element.hidden = false; });
-  }
+function announce(msg) {
+  if (liveStatus) liveStatus.textContent = msg;
 }
 
-function loadProgress() {
-  let saved;
-  try {
-    saved = localStorage.getItem(storageKey);
-  } catch {
-    storageAvailable = false;
-    return {};
-  }
-  try {
-    const stored = JSON.parse(saved);
-    return Object.fromEntries([...byId.keys()].flatMap(id => {
-      const item = stored?.[id];
-      return item && Object.hasOwn(gradeLabels, item.grade) && /^\d{4}-\d{2}-\d{2}$/.test(item.due) &&
-        Number.isInteger(item.streak) && item.streak >= (item.grade === 'high' ? 1 : 0) && item.streak <= intervals.length &&
-        Number.isFinite(item.at) ? [[id, item]] : [];
-    }));
-  } catch {
-    return {};
-  }
+function padNum(n) {
+  return String(n).padStart(2, '0');
 }
 
-function record(id, grade, previous = progress[id] ?? null) {
-  if (!byId.has(id) || !Object.hasOwn(gradeLabels, grade)) return;
-  const sameDaySuccess = previous?.grade === 'high' && dayKey(0, previous.at) === dayKey();
-  const streak = grade === 'high' ? Math.min((previous?.streak ?? 0) + (sameDaySuccess ? 0 : 1), intervals.length) : 0;
-  const interval = grade === 'high' ? intervals[streak - 1] : grade === 'mid' ? 1 : 0;
-  progress = { ...progress, [id]: { grade, streak, due: dayKey(interval), at: Date.now() } };
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(progress));
-  } catch {
-    storageAvailable = false;
-    view.querySelectorAll('.storage-warning').forEach(element => { element.hidden = false; });
-  }
+function recordGrade(qNum, grade) {
+  const q = BY_NUM.get(qNum);
+  if (!q || !GRADE_LABELS[grade]) return;
+  const prev = progress[q.id] ?? null;
+  const sameDayHigh = prev?.grade === 'high' && dayKey(0, prev.at) === dayKey();
+  const streak = grade === 'high' ? Math.min((prev?.streak ?? 0) + (sameDayHigh ? 0 : 1), INTERVALS.length) : 0;
+  const interval = grade === 'high' ? INTERVALS[streak - 1] : grade === 'mid' ? 1 : 0;
+  progress = {
+    ...progress,
+    [q.id]: { grade, streak, due: dayKey(interval), at: Date.now() },
+  };
+  saveJson(STORAGE.progress, progress);
 }
 
-function calculateStats() {
-  const states = Object.values(progress);
+function toggleSchemeMastered(qNum, forceVal = null) {
+  const next = forceVal === null ? !masteredSchemes.has(qNum) : Boolean(forceVal);
+  if (next) masteredSchemes.add(qNum);
+  else masteredSchemes.delete(qNum);
+  saveJson(STORAGE.schemes, [...masteredSchemes]);
+}
+
+function getStats() {
+  const today = dayKey();
+  let mastered = 0;
+  let due = 0;
+  let weak = 0;
+  let seen = 0;
+  for (const q of QUESTIONS) {
+    const p = progress[q.id];
+    if (!p) continue;
+    seen++;
+    if (p.grade === 'high') mastered++;
+    if (p.grade === 'low' || p.grade === 'mid') weak++;
+    if (p.due <= today) due++;
+  }
   return {
-    seen: states.length,
-    mastered: states.filter(item => item.grade === 'high').length,
-    due: states.filter(item => item.due <= dayKey()).length,
-    newCount: questions.length - states.length,
+    total: QUESTIONS.length,
+    seen,
+    mastered,
+    weak,
+    due,
+    schemesDone: REQUIRED_SCHEME_NUMS.filter(n => masteredSchemes.has(n)).length,
+    schemesTotal: REQUIRED_SCHEME_NUMS.length,
   };
 }
 
-function questionNumber(question) {
-  return String(question.number).padStart(2, '0');
+function gradeBadgeMarkup(q) {
+  const p = progress[q.id];
+  if (!p) return '<span class="badge">Новый</span>';
+  if (p.grade === 'high') return '<span class="badge badge-ok">Ответил сам</span>';
+  if (p.grade === 'mid') return '<span class="badge badge-mid">С подсказкой</span>';
+  return '<span class="badge badge-low">Повторить</span>';
 }
 
-function gradeName(id) {
-  return gradeLabels[progress[id]?.grade] ?? 'Новый';
+function statusDotClass(q) {
+  const p = progress[q.id];
+  if (!p) return '';
+  return `is-${p.grade}`;
 }
 
-function signal(message) {
-  statusMessage.textContent = message;
+function getDiagramState(svgId) {
+  if (!diagramStates.has(svgId)) {
+    const def = DIAGRAMS[svgId];
+    diagramStates.set(svgId, {
+      mode: 'overview', // overview | mask | blank
+      variant: def?.defaultVariant || 'default',
+      revealed: new Set(),
+      activeId: null,
+      showScans: false,
+    });
+  }
+  return diagramStates.get(svgId);
 }
 
-function focusHeading() {
-  const heading = view.querySelector('h1');
-  if (!heading) return;
-  heading.tabIndex = -1;
-  heading.focus({ preventScroll: true });
-  window.scrollTo(0, 0);
+// ---- Разбор маршрутов (hash router) ----
+function parseRoute() {
+  const raw = window.location.hash.replace(/^#/, '') || '/catalog';
+  const [pathPart, queryPart] = raw.split('?');
+  const path = pathPart.startsWith('/') ? pathPart : `/${pathPart}`;
+  const params = new URLSearchParams(queryPart || '');
+  if (path.startsWith('/q/')) {
+    const n = Number(path.slice(3));
+    if (BY_NUM.has(n)) return { name: 'question', num: n, params };
+  }
+  if (path === '/practice') return { name: 'practice', params };
+  if (path === '/schemes') return { name: 'schemes', params };
+  if (path === '/exam') return { name: 'exam', params };
+  return { name: 'catalog', params };
 }
 
-function storageNotice() {
-  return `<p class="muted small storage-warning" ${storageAvailable ? 'hidden' : ''}>Браузер ограничил сохранение. Прогресс доступен до закрытия страницы.</p>`;
+function stopAllTimers() {
+  if (practiceState.timerHandle) {
+    clearInterval(practiceState.timerHandle);
+    practiceState.timerHandle = null;
+    practiceState.timerRunning = false;
+  }
+  if (examState.timerHandle) {
+    clearInterval(examState.timerHandle);
+    examState.timerHandle = null;
+  }
 }
 
-function pageHeading(title, description = '') {
-  return `<header class="section-heading"><h1 class="section-title">${escapeHtml(title)}</h1>
-    ${description ? `<p class="lede">${escapeHtml(description)}</p>` : ''}</header>`;
-}
-
-function renderHome() {
-  const { seen, mastered, due, newCount } = calculateStats();
-  view.innerHTML = `${hero}
-    <div class="home-grid">
-      <section class="panel home-progress" aria-labelledby="progress-title">
-        <h2 class="block-title" id="progress-title">Ваш прогресс</h2>
-        <div class="progress-line"><span>Изучено</span><strong>${seen} из ${questions.length}</strong></div>
-        <progress max="${questions.length}" value="${seen}" aria-label="Изученные вопросы"></progress>
-        <dl class="progress-metrics">
-          <div><dt>К повторению</dt><dd>${due}</dd></div>
-          <div><dt>Новых</dt><dd>${newCount}</dd></div>
-          <div><dt>Уверенных</dt><dd>${mastered}</dd></div>
-        </dl>
-        ${storageNotice()}
-      </section>
-      <section class="panel" aria-labelledby="topics-title">
-        <div class="plan-heading"><h2 class="block-title" id="topics-title">Разделы</h2><a class="small text-link" href="#connections">Карта связей</a></div>
-        <ul class="topic-list">${Object.entries(topics).map(([id, title]) => {
-          const section = questions.filter(question => question.topic === id);
-          const covered = section.filter(question => progress[question.id]).length;
-          return `<li><a href="#catalog?topic=${id}"><strong>${escapeHtml(title)}</strong><small>${covered} из ${section.length} <span aria-hidden="true">↗</span></small></a></li>`;
-        }).join('')}</ul>
-      </section>
-    </div>`;
-  const cta = view.querySelector('.hero .primary');
-  if (passedLessons.size) cta.textContent = passedLessons.size === lessons.length ? 'Открыть маршрут' : 'Продолжить уроки';
-  view.querySelector('#plan-count').textContent = `${passedLessons.size} из ${lessons.length}`;
-  view.querySelector('#home-plan').innerHTML = lessonLinks();
-}
-
-function lessonLinks(current) {
-  const next = lessons.find(lesson => !passedLessons.has(lesson.id))?.id;
-  const ready = readyForTicket();
-  return lessons.map((lesson, index) => {
-    const passed = passedLessons.has(lesson.id);
-    const state = passed ? 'Тест пройден' : next === lesson.id ? 'Следующий' : `${lesson.time} мин`;
-    return `<li><a href="#learn?id=${lesson.id}" ${lesson.id === current ? 'aria-current="step"' : ''}>
-      <span class="step-number" aria-hidden="true">${passed ? '✓' : index + 1}</span><strong>${escapeHtml(topics[lesson.topic])}</strong><small>${state}</small>
-      </a></li>`;
-  }).join('') + `<li><a href="#ticket"><span class="step-number" aria-hidden="true">5</span><strong>Пробный билет</strong><small>${ready ? 'Вы готовы' : '3 вопроса'}</small></a></li>`;
-}
-
-function readyForTicket() {
-  return passedLessons.size === lessons.length && lessons.every(lesson => (
-    lesson.practice.some(id => progress[id]?.grade === 'high')
-  ));
-}
-
-function readinessMarkup() {
-  const oralTopics = lessons.filter(lesson => lesson.practice.some(id => progress[id]?.grade === 'high')).length;
-  return `<p class="muted small readiness">${readyForTicket()
-    ? 'База пройдена. Попробуйте ответить на смешанный билет.'
-    : `Перед первым билетом пройдите 4 мини-теста и уверенно ответьте вслух хотя бы на одну карточку каждого урока. Мини-тесты – ${passedLessons.size} из ${lessons.length}, устные ответы по разделам – ${oralTopics} из ${lessons.length}.`}</p>`;
-}
-
-function renderLearn(params) {
-  const explicit = lessons.find(item => item.id === params.get('id'));
-  const lesson = explicit ?? lessons.find(item => !passedLessons.has(item.id)) ??
-    lessons.find(item => !item.practice.some(id => progress[id]?.grade === 'high')) ?? lessons[0];
-  if (!explicit) history.replaceState(null, '', `#learn?id=${lesson.id}`);
-  const index = lessons.indexOf(lesson);
-  const next = lessons[index + 1];
-  const passed = passedLessons.has(lesson.id);
-  view.innerHTML = `${pageHeading('Подготовка с нуля', 'Прочитайте мини-конспект, проверьте себя на одном примере и попробуйте ответить вслух.')}
-    <div class="study-layout">
-      <article class="panel lesson-panel" aria-labelledby="lesson-title">
-        <p class="eyeline">Урок ${index + 1} из ${lessons.length} · около ${lesson.time} мин</p>
-        <h2 class="block-title" id="lesson-title">${escapeHtml(lesson.title)}</h2>
-        <p>${escapeHtml(lesson.intro)}</p>
-        ${diagramMarkup(lesson.concepts, lesson.diagramCaption)}
-        <p class="lesson-example"><strong>Пример</strong><br>${escapeHtml(lesson.example)}</p>
-        <form class="lesson-quiz" id="lesson-quiz">
-          <fieldset><legend>Проверьте себя</legend><p>${escapeHtml(lesson.question)}</p>
-            ${lesson.options.map((option, choice) => `<label class="quiz-option"><input required type="radio" name="choice" value="${choice}"><span>${escapeHtml(option)}</span></label>`).join('')}
-          </fieldset>
-          <button type="submit" class="button primary">Проверить ответ</button>
-          <p class="quiz-feedback" role="status" id="quiz-feedback" ${passed ? 'data-state="correct"' : 'hidden'}>${passed ? 'Мини-тест уже пройден. Можно перейти к устным карточкам.' : ''}</p>
-        </form>
-        <div class="actions lesson-actions" id="lesson-actions" ${passed ? '' : 'hidden'}>
-          <a class="button primary" href="#practice?lesson=${lesson.id}">Ответить вслух · ${lesson.practice.length} карточки</a>
-          <a class="button secondary" href="${next ? `#learn?id=${next.id}` : '#ticket'}">${next ? 'Следующий урок' : 'Пробный билет'}</a>
-        </div>
-      </article>
-      <aside class="panel study-side" aria-labelledby="lesson-plan-title">
-        <h2 class="block-title" id="lesson-plan-title">Маршрут</h2>
-        <ol class="plan-list" id="lesson-plan">${lessonLinks(lesson.id)}</ol>
-        <div id="lesson-readiness">${readinessMarkup()}</div>
-        ${storageNotice()}
-      </aside>
-    </div>`;
-  const form = view.querySelector('#lesson-quiz');
-  const feedback = view.querySelector('#quiz-feedback');
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const selected = Number(new FormData(form).get('choice'));
-    const correct = selected === lesson.correct;
-    feedback.hidden = false;
-    feedback.dataset.state = correct ? 'correct' : 'retry';
-    feedback.textContent = lesson.feedback[selected];
-    if (correct) {
-      passLesson(lesson.id);
-      view.querySelector('#lesson-plan').innerHTML = lessonLinks(lesson.id);
-      view.querySelector('#lesson-actions').hidden = false;
-      view.querySelector('#lesson-readiness').innerHTML = readinessMarkup();
+function updateNavActive(routeName) {
+  const activeNav = routeName === 'question' ? 'catalog' : routeName;
+  document.querySelectorAll('[data-nav]').forEach(link => {
+    if (link.getAttribute('data-nav') === activeNav) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
     }
   });
 }
 
-function normalize(text) {
-  return text.toLowerCase().replaceAll('ё', 'е').trim();
+function renderRoute({ preserveScroll = false } = {}) {
+  const route = parseRoute();
+  updateNavActive(route.name);
+
+  if (route.name !== 'practice' && practiceState.timerHandle) {
+    clearInterval(practiceState.timerHandle);
+    practiceState.timerHandle = null;
+    practiceState.timerRunning = false;
+  }
+
+  if (route.name === 'catalog') {
+    const isDesktop = window.matchMedia('(min-width: 960px)').matches;
+    if (isDesktop && !catalogState.selectedNum) {
+      catalogState.selectedNum = BY_NUM.has(lastQuestionNum) ? lastQuestionNum : 1;
+    } else if (!isDesktop) {
+      catalogState.selectedNum = null;
+    }
+    document.title = 'Общая тактика – 31 вопрос к зачёту';
+    renderCatalog(false);
+  } else if (route.name === 'question') {
+    catalogState.selectedNum = route.num;
+    lastQuestionNum = route.num;
+    saveJson(STORAGE.last, route.num);
+    const q = BY_NUM.get(route.num);
+    document.title = `№ ${q.num}. ${q.shortTitle} – Общая тактика`;
+    renderCatalog(true);
+  } else if (route.name === 'practice') {
+    const requestedScope = route.params.get('scope');
+    if (requestedScope && (requestedScope !== practiceState.scope || practiceState.queue.length === 0)) {
+      initPracticeQueue(requestedScope);
+    } else if (practiceState.queue.length === 0) {
+      initPracticeQueue(practiceState.scope);
+    }
+    document.title = 'Тренировка – Общая тактика';
+    renderPractice();
+  } else if (route.name === 'schemes') {
+    const tab = route.params.get('tab') || 'diagrams';
+    const selected = Number(route.params.get('q')) || REQUIRED_SCHEME_NUMS[0];
+    document.title = 'Схемы и цифры – Общая тактика';
+    renderSchemes(tab, selected);
+  } else if (route.name === 'exam') {
+    const mode = route.params.get('mode') || examState.mode || 'ticket';
+    examState.mode = mode === 'cram15' ? 'cram15' : 'ticket';
+    document.title = examState.mode === 'cram15' ? '15 минут до зачёта – Общая тактика' : 'Пробный билет – Общая тактика';
+    renderExam();
+  }
+
+  if (!preserveScroll) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
 }
 
-function renderConnections(params) {
-  const positions = { theory: [23, 24], organization: [77, 24], civil: [23, 76], communication: [77, 76] };
-  const paths = {
-    'theory-organization': 'M 138 72 L 300 72 L 462 72',
-    'organization-communication': 'M 450 72 L 450 143 L 450 228',
-    'communication-civil': 'M 462 228 L 300 228 L 138 228',
-    'theory-civil': 'M 138 72 L 138 150 L 138 228',
-    'organization-civil': 'M 462 72 L 300 150 L 138 228',
-    'communication-organization': 'M 474 228 L 474 157 L 474 72',
-  };
-  const start = params.get('topic');
-  view.innerHTML = `${pageHeading('Как связаны темы', 'Выберите раздел. Линии покажут его связи, а рядом появятся пояснения на знакомых примерах.')}
-    <div class="graph-layout">
-      <div class="panel graph-panel">
-        <div class="graph-map" role="group" aria-label="Разделы карты связей">
-          <svg class="graph-lines" viewBox="0 0 600 300" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            <defs><marker id="graph-arrow" viewBox="0 0 15 15" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" refX="8" refY="7.5" orient="auto"><polygon points="0,1 14,7.5 0,14" fill="context-stroke"/></marker></defs>
-            ${topicConnections.map(edge => `<path data-link="${edge.from}-${edge.to}" d="${paths[`${edge.from}-${edge.to}`]}" marker-mid="url(#graph-arrow)" vector-effect="non-scaling-stroke"/>`).join('')}
-          </svg>
-          ${Object.entries(positions).map(([id, [x, y]]) => `<button class="graph-node" type="button" data-node="${id}" style="--x:${x}%;--y:${y}%" aria-pressed="false" aria-controls="graph-details">${escapeHtml(topics[id])}</button>`).join('')}
-        </div>
-        <p class="muted small graph-caption">Выделенные линии связывают выбранную тему с остальными.</p>
+// ---- Общие рендер-блоки ----
+function renderStorageWarning() {
+  if (storageOk) return '';
+  return `<div class="callout-box" role="alert"><strong>Локальное сохранение недоступно</strong>Браузер ограничил доступ к localStorage – прогресс сохранится только до закрытия вкладки.</div>`;
+}
+
+function renderStatusStrip() {
+  const s = getStats();
+  const resumeNum = BY_NUM.has(lastQuestionNum) ? lastQuestionNum : 1;
+  return `<div class="status-strip">
+    <div class="strip-stats">
+      <span class="strip-stat">Ответил сам: <strong>${s.mastered}</strong> из ${s.total}</span>
+      <span class="strip-stat">Схемы: <strong>${s.schemesDone}</strong> из ${s.schemesTotal}</span>
+      <span class="strip-stat">К повторению: <strong>${s.due}</strong></span>
+    </div>
+    <div class="btn-row">
+      <a class="btn btn-sm" href="#/q/${resumeNum}">Продолжить № ${resumeNum}</a>
+      <a class="btn btn-sm btn-primary" href="#/practice?scope=${s.due > 0 ? 'due' : 'all'}">${s.due > 0 ? `Повторить (${s.due})` : 'Начать тренировку'}</a>
+      <a class="btn btn-sm" href="#/exam?mode=cram15">15 минут до зачёта</a>
+    </div>
+  </div>`;
+}
+
+function renderDetailedBlocks(blocks) {
+  return blocks.map(block => {
+    if (block.type === 'p') {
+      return `<p>${esc(block.text)}</p>`;
+    }
+    if (block.type === 'list') {
+      return `${block.title ? `<h3>${esc(block.title)}</h3>` : ''}<ul>${block.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>`;
+    }
+    if (block.type === 'ol') {
+      return `${block.title ? `<h3>${esc(block.title)}</h3>` : ''}<ol>${block.items.map(i => `<li>${esc(i)}</li>`).join('')}</ol>`;
+    }
+    if (block.type === 'callout') {
+      return `<div class="callout-box"><strong>${esc(block.title)}</strong>${esc(block.text)}</div>`;
+    }
+    if (block.type === 'table') {
+      return `${block.title ? `<h3>${esc(block.title)}</h3>` : ''}
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr>${block.headers.map(h => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>
+          <tbody>${block.rows.map(r => `<tr>${r.map((cell, ci) => ci === 0 ? `<th scope="row">${esc(cell)}</th>` : `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table></div>`;
+    }
+    return '';
+  }).join('');
+}
+
+function renderMnemonic(q) {
+  if (!q.mnemonic) return '';
+  return `<details class="mnemonic-box">
+    <summary>Мнемоника для запоминания</summary>
+    <span class="mnemonic-code">${esc(q.mnemonic.label)}</span>
+    <p class="small muted">${esc(q.mnemonic.hint)}</p>
+  </details>`;
+}
+
+function renderConfuseBox(dc) {
+  if (!dc) return '';
+  const row = dc.rows[0];
+  return `<aside class="confuse-box" aria-label="${esc(dc.title)}">
+    <div class="confuse-head">${esc(dc.title)}</div>
+    <div class="confuse-grid">
+      <div class="confuse-col"><strong>${esc(row.leftLabel)}</strong>${esc(row.left)}</div>
+      <div class="confuse-col"><strong>${esc(row.rightLabel)}</strong>${esc(row.right)}</div>
+    </div>
+    ${dc.tip ? `<div class="confuse-tip">${esc(dc.tip)}</div>` : ''}
+  </aside>`;
+}
+
+function renderFiguresGrid(figures, heading = 'Оригиналы рисунков из учебника ТПУ (2016)') {
+  if (!figures?.length) return '';
+  return `<section class="figures-section" style="margin-top:18px">
+    <h3 style="font-family:var(--font-sans);font-size:0.96rem;margin:0 0 8px">${esc(heading)}</h3>
+    <div class="figures-grid">
+      ${figures.map((fig, idx) => `
+        <figure class="scan-card">
+          <button type="button" class="scan-frame" data-open-figure="${esc(fig.src)}" data-fig-caption="${esc(fig.caption)}" data-fig-page="${esc(fig.page)}" aria-label="Увеличить рисунок: ${esc(fig.caption)}">
+            <img src="${esc(fig.src)}" alt="${esc(fig.caption)}" loading="lazy">
+          </button>
+          <figcaption>
+            <span>${esc(fig.caption)}</span>
+            <span class="badge tabular">${esc(fig.page)}</span>
+          </figcaption>
+        </figure>
+      `).join('')}
+    </div>
+  </section>`;
+}
+
+function renderDiagramWidget(q, { compact = false } = {}) {
+  if (!q.svgId || !DIAGRAMS[q.svgId]) return '';
+  const def = DIAGRAMS[q.svgId];
+  const st = getDiagramState(q.svgId);
+  const masked = st.mode === 'mask';
+  const isSchemeOk = masteredSchemes.has(q.num);
+  const ids = (q.svgId === 'q8' && st.variant === 'bmp') ? def.order.filter(k => k !== 'ptv') : def.order;
+  const activeNode = st.activeId ? def.nodes[st.activeId] : null;
+  const showScanBtn = q.figures && q.figures.length > 0;
+
+  return `<section class="scheme-block" data-diagram-host="${esc(q.svgId)}" data-q-num="${q.num}">
+    <div class="scheme-toolbar">
+      <div class="scheme-title-wrap">
+        <h3>${esc(def.title)}</h3>
+        <p>${esc(def.subtitle)}</p>
       </div>
-      <section class="panel graph-details" id="graph-details" aria-labelledby="graph-details-heading"></section>
-    </div>`;
-  const details = view.querySelector('#graph-details');
-  const buttons = [...view.querySelectorAll('[data-node]')];
-  const edgePaths = new Map([...view.querySelectorAll('[data-link]')].map(path => [path.dataset.link, path]));
+      <div class="btn-row">
+        ${def.variants.length ? `<div class="seg-group" role="group" aria-label="Вариант схемы">
+          ${def.variants.map(v => `<button type="button" class="seg-btn" data-d-variant="${esc(v.id)}" aria-pressed="${st.variant === v.id}">${esc(v.label)}</button>`).join('')}
+        </div>` : ''}
+        <div class="seg-group" role="group" aria-label="Режим работы со схемой">
+          <button type="button" class="seg-btn" data-d-mode="overview" aria-pressed="${st.mode === 'overview'}">Обзор</button>
+          <button type="button" class="seg-btn" data-d-mode="mask" aria-pressed="${st.mode === 'mask'}">Скрыть подписи</button>
+          <button type="button" class="seg-btn" data-d-mode="blank" aria-pressed="${st.mode === 'blank'}">Чистый лист</button>
+        </div>
+      </div>
+    </div>
 
-  function select(id, updateUrl = false) {
-    const active = topicConnections.filter(edge => edge.from === id || edge.to === id);
-    const lesson = lessons.find(item => item.topic === id);
-    buttons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.node === id)));
-    topicConnections.forEach(edge => edgePaths.get(`${edge.from}-${edge.to}`).classList.toggle('graph-active', active.includes(edge)));
-    details.innerHTML = `<h2 class="block-title" id="graph-details-heading">${escapeHtml(topics[id])}</h2>
-      <ul class="connection-list">${active.map(edge => `<li><p class="eyeline">${escapeHtml(topics[edge.from])} → ${escapeHtml(topics[edge.to])}</p>
-        <h3>${escapeHtml(edge.label)}</h3><p>${escapeHtml(edge.explanation)}</p></li>`).join('')}</ul>
-      <a class="button secondary" href="#learn?id=${lesson.id}">Открыть урок</a>`;
-    if (updateUrl) {
-      history.replaceState(null, '', `#connections?topic=${id}`);
-      signal(`${topics[id]}. Связей с другими разделами – ${active.length}.`);
-    }
-  }
+    <div class="scheme-canvas">
+      ${st.mode === 'blank' ? `
+        <div class="blank-sheet">
+          <h4>Нарисуйте схему по памяти на бумаге</h4>
+          <p class="muted small">После того как нарисуете от руки, переключитесь на «Обзор» или откройте скан из учебника и отметьте каждый обязательный элемент:</p>
+          <div style="margin-top:10px">
+            ${(q.schemeChecklist || []).map((item, i) => `
+              <label class="check-item"><input type="checkbox" data-blank-chk="${q.num}-${i}"><span>${esc(item)}</span></label>
+            `).join('')}
+          </div>
+          <div class="btn-row" style="margin-top:12px">
+            <button type="button" class="btn btn-sm btn-primary" data-d-mode="overview">Сверить со схемой</button>
+            ${showScanBtn ? `<button type="button" class="btn btn-sm" data-open-figure="${esc(q.figures[0].src)}" data-fig-caption="${esc(q.figures[0].caption)}" data-fig-page="${esc(q.figures[0].page)}">Открыть скан учебника</button>` : ''}
+          </div>
+        </div>
+      ` : `
+        ${def.renderSvg({ variant: st.variant, masked, revealed: st.revealed, activeId: st.activeId })}
+      `}
+    </div>
 
-  buttons.forEach(button => button.addEventListener('click', () => select(button.dataset.node, true)));
-  select(Object.hasOwn(positions, start) ? start : 'theory');
+    ${st.mode !== 'blank' ? `
+      <div class="node-inspector">
+        <div style="flex:1;min-width:200px">
+          ${activeNode
+            ? `<strong>${esc(activeNode.label)}:</strong> ${esc(activeNode.detail)}`
+            : `<span class="muted">${masked ? `Скрыто элементов: ${ids.filter(id => !st.revealed.has(id)).length} из ${ids.length}. Нажмите на номер в схеме или «Открыть следующий».` : 'Нажмите на любой блок или подпись в схеме, чтобы увидеть пояснение.'}</span>`
+          }
+        </div>
+        <div class="btn-row">
+          ${masked ? `
+            <button type="button" class="btn btn-sm" data-d-next="1">Открыть следующий</button>
+            <button type="button" class="btn btn-sm" data-d-reveal-all="1">Показать всё</button>
+          ` : ''}
+          <button type="button" class="btn btn-sm" data-open-svg-zoom="${esc(q.svgId)}">На весь экран</button>
+        </div>
+      </div>
+    ` : ''}
+
+    <div class="scheme-foot">
+      <label class="check-item" style="margin:0;font-weight:600">
+        <input type="checkbox" data-toggle-scheme="${q.num}" ${isSchemeOk ? 'checked' : ''}>
+        <span>Схему № ${q.num} рисую уверенно</span>
+      </label>
+      ${compact && showScanBtn ? `<button type="button" class="btn btn-sm" data-toggle-scans="${esc(q.svgId)}">${st.showScans ? 'Скрыть скан учебника' : 'Показать скан из учебника'}</button>` : ''}
+    </div>
+
+    ${compact && st.showScans ? `<div style="padding:12px;border-top:1px solid var(--border);background:var(--surface)">${renderFiguresGrid(q.figures, 'Оригинал из пособия ТПУ 2016')}</div>` : ''}
+  </section>`;
 }
 
-function renderSyllabus(params) {
-  view.innerHTML = `${pageHeading('Программа зачёта', 'Здесь собран весь список из 31 вопроса. Под некоторыми вопросами есть карточки по базовым понятиям.')}
-    <div class="filters">
-      <label>Поиск<input id="syllabus-query" type="search" placeholder="Номер или часть формулировки" autocomplete="off"></label>
-      <label>Раздел<select id="syllabus-section"><option value="">Все разделы</option>
-        ${syllabusSections.map(section => `<option value="${section.first}">${escapeHtml(section.title)}</option>`).join('')}</select></label>
-      <label>Формат<select id="syllabus-format"><option value="">Все вопросы</option><option value="graphic">Графические вопросы</option><option value="related">Есть карточки по теме</option></select></label>
-    </div>
-    <p class="muted small" id="syllabus-count" role="status"></p>
-    <div class="syllabus-groups" id="syllabus-results"></div>`;
-  const input = view.querySelector('#syllabus-query');
-  const sectionFilter = view.querySelector('#syllabus-section');
-  const format = view.querySelector('#syllabus-format');
-  const results = view.querySelector('#syllabus-results');
-  const count = view.querySelector('#syllabus-count');
-  const related = new Map();
-  input.value = params.get('number') ?? '';
-  for (const question of questions) {
-    if (!question.syllabus) continue;
-    const [first, last = first] = question.syllabus.split('–').map(Number);
-    for (let number = first; number <= last; number += 1) {
-      if (!related.has(number)) related.set(number, []);
-      related.get(number).push(question);
-    }
-  }
-
-  function filter() {
-    let matches = 0;
-    const terms = normalize(input.value).split(/\s+/).filter(Boolean);
-    const sections = syllabusSections.map(section => {
-      if (sectionFilter.value && Number(sectionFilter.value) !== section.first) return '';
-      const entries = syllabusTitles.slice(section.first - 1, section.last).map((title, offset) => {
-        const number = section.first + offset;
-        const cards = related.get(number) ?? [];
-        const graphic = /графически|схемой/i.test(title);
-        if (format.value === 'graphic' && !graphic || format.value === 'related' && !cards.length) return '';
-        if (!terms.every(term => /^#?\d+$/.test(term) ? Number(term.replace('#', '')) === number : normalize(title).includes(term))) return '';
-        matches += 1;
-        const comparison = cards.find(card => card.id === 'organization-vs-order');
-        const links = cards.filter(card => card !== comparison).map(card => `<a href="#practice?id=${card.id}">${escapeHtml(card.question)}</a>`);
-        return `<li class="syllabus-row" value="${number}"><span class="row-id" aria-hidden="true">${String(number).padStart(2, '0')}</span><div>
-          <p class="item-title"><span class="visually-hidden">Вопрос ${number}. </span>${escapeHtml(title)} ${graphic ? '<span class="tag">Графический вопрос</span>' : ''}</p>
-          ${links.length ? `<div class="related-links">${links.join('')}</div>` : ''}
-          ${comparison ? `<details ${number === 16 && input.value.trim() === '16' ? 'open' : ''}><summary>Схема различий между понятиями</summary>
-            ${diagramMarkup(comparison.diagram, comparison.caption)}
-            <p class="small muted">МСР – мотострелковая рота. На схеме показана разница в значении терминов.</p>
-            <a class="small text-link" href="#practice?id=${comparison.id}">Открыть карточку по терминам</a></details>` : ''}
-          </div></li>`;
-      }).join('');
-      return entries ? `<section class="panel syllabus-panel"><h2 class="block-title">${escapeHtml(section.title)}</h2><ol class="catalog-list" start="${section.first}">${entries}</ol></section>` : '';
-    }).join('');
-    count.textContent = `Найдено ${matches} из ${syllabusTitles.length}`;
-    results.innerHTML = sections || '<p class="panel muted">Измените запрос или выберите другой фильтр.</p>';
-  }
-
-  input.addEventListener('input', filter);
-  sectionFilter.addEventListener('change', filter);
-  format.addEventListener('change', filter);
-  filter();
+// ---- Раздел 1: Вопросы (master-detail) ----
+function filterQuestions() {
+  const qNorm = norm(catalogState.query);
+  return QUESTIONS.filter(q => {
+    if (catalogState.section !== 'all' && q.section !== catalogState.section) return false;
+    if (catalogState.onlySchemes && !q.hasRequiredScheme) return false;
+    if (!qNorm) return true;
+    const cleanNum = qNorm.replace(/^[#№]/, '').trim();
+    if (/^\d+$/.test(cleanNum) && String(q.num) === cleanNum) return true;
+    const hay = norm(`${q.num} ${q.title} ${q.shortTitle} ${q.searchTerms} ${q.shortAnswer}`);
+    return hay.includes(qNorm);
+  });
 }
 
-function renderCatalog(params) {
-  view.innerHTML = `${pageHeading('Карточки для тренировки', 'Найдите понятие, выберите раздел или вернитесь к вопросам, которые сложнее вспомнить.')}
-    <div class="filters">
-      <label>Поиск<input id="query" type="search" placeholder="Номер или термин" autocomplete="off"></label>
-      <label>Раздел<select id="topic"><option value="">Все разделы</option>
-        ${Object.entries(topics).map(([id, label]) => `<option value="${id}">${escapeHtml(label)}</option>`).join('')}</select></label>
-      <label>Результат<select id="grade"><option value="">Любой</option><option value="due">К повторению</option><option value="new">Новый</option>
-        ${Object.entries(gradeLabels).map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select></label>
-    </div>
-    <p class="muted small" id="catalog-count" role="status"></p>
-    <div class="panel catalog-panel" id="catalog-results"></div>`;
-  const input = view.querySelector('#query');
-  const topic = view.querySelector('#topic');
-  const grade = view.querySelector('#grade');
-  topic.value = Object.hasOwn(topics, params.get('topic')) ? params.get('topic') : '';
-  const results = view.querySelector('#catalog-results');
-  const count = view.querySelector('#catalog-count');
+function renderRailItems(filtered) {
+  if (!filtered.length) {
+    return `<li class="muted small" style="padding:16px 12px">По запросу «${esc(catalogState.query)}» ничего не найдено. Попробуйте сбросить фильтры.</li>`;
+  }
+  const grouped = catalogState.section === 'all' && !catalogState.query && !catalogState.onlySchemes;
+  let html = '';
+  let lastSec = null;
+  for (const q of filtered) {
+    if (grouped && q.section !== lastSec) {
+      lastSec = q.section;
+      const sec = SECTIONS.find(s => s.id === q.section);
+      html += `<li class="rail-section-title">${esc(sec.title)} (${esc(sec.range)})</li>`;
+    }
+    const sel = catalogState.selectedNum === q.num;
+    html += `<li>
+      <a class="q-item${sel ? ' is-selected' : ''}" href="#/q/${q.num}" ${sel ? 'aria-current="true"' : ''}>
+        <span class="status-dot ${statusDotClass(q)}" title="${esc(progress[q.id] ? GRADE_LABELS[progress[q.id].grade] : 'Новый')}"></span>
+        <span class="q-num">${padNum(q.num)}</span>
+        <span class="q-item-body">
+          <span>${esc(q.shortTitle)}</span>
+          <span class="q-item-meta">
+            ${q.hasRequiredScheme ? '<span class="badge badge-scheme">Схема</span>' : ''}
+            ${masteredSchemes.has(q.num) ? '<span class="badge badge-ok">Нарисовал</span>' : ''}
+          </span>
+        </span>
+      </a>
+    </li>`;
+  }
+  return html;
+}
 
-  function filter() {
-    const terms = normalize(input.value).split(/\s+/).filter(Boolean);
-    const matching = [...byId.values()].filter(question => {
-      const state = progress[question.id];
-      const matchesGrade = !grade.value || (grade.value === 'new' ? !state :
-        grade.value === 'due' ? state?.due <= dayKey() : state?.grade === grade.value);
-      const searchable = normalize(`${question.question} ${question.answer} ${topics[question.topic]}`);
-      return matchesGrade && (!topic.value || question.topic === topic.value) && terms.every(term => (
-        /^#?\d+$/.test(term) ? Number(term.replace('#', '')) === question.number : searchable.includes(term)
-      ));
+function renderQuestionDetail(q) {
+  if (!q) {
+    return `<div class="panel"><h2>Выберите вопрос слева</h2><p class="muted">Все 31 зачётных вопроса из перечня с краткими и подробными ответами, схемами и оригиналами рисунков.</p></div>`;
+  }
+  const sec = SECTIONS.find(s => s.id === q.section);
+  const prev = q.num > 1 ? BY_NUM.get(q.num - 1) : null;
+  const next = q.num < 31 ? BY_NUM.get(q.num + 1) : null;
+  const d = catalogState.depth;
+
+  return `
+    <a class="btn btn-sm mobile-back" href="#/catalog">← Ко всем вопросам</a>
+    <header class="q-header">
+      <div class="q-meta-line">
+        <span class="badge tabular">Вопрос ${padNum(q.num)} из 31</span>
+        <span>${esc(sec.title)}</span>
+        ${q.hasRequiredScheme ? '<span class="badge badge-scheme">Обязательная схема</span>' : ''}
+        ${gradeBadgeMarkup(q)}
+      </div>
+      <h1 class="q-title">${esc(q.title)}</h1>
+      <p class="small muted" style="margin:6px 0 0">${esc(q.pages)}</p>
+    </header>
+
+    <div class="tablist" role="tablist" aria-label="Глубина ответа">
+      <button type="button" class="tab-btn" role="tab" data-depth="plan" aria-selected="${d === 'plan'}">План (30 сек)</button>
+      <button type="button" class="tab-btn" role="tab" data-depth="short" aria-selected="${d === 'short'}">Кратко</button>
+      <button type="button" class="tab-btn" role="tab" data-depth="detail" aria-selected="${d === 'detail'}">Подробно</button>
+    </div>
+
+    <div class="q-prose" role="tabpanel">
+      ${d === 'plan' ? `
+        <ol>${q.plan.map(p => `<li>${esc(p)}</li>`).join('')}</ol>
+        ${renderMnemonic(q)}
+      ` : d === 'short' ? `
+        <p>${esc(q.shortAnswer)}</p>
+        ${renderMnemonic(q)}
+      ` : `
+        ${renderDetailedBlocks(q.detailedBlocks)}
+        ${renderMnemonic(q)}
+      `}
+    </div>
+
+    ${q.svgId ? renderDiagramWidget(q) : ''}
+    ${q.figures?.length ? renderFiguresGrid(q.figures, q.hasRequiredScheme ? 'Оригиналы рисунков из пособия ТПУ (2016)' : 'Иллюстрации из пособия ТПУ (2016)') : ''}
+    ${renderConfuseBox(q.dontConfuse)}
+
+    <section class="checklist-box" aria-label="Самопроверка устного ответа">
+      <h3>Проверьте себя перед переходом дальше</h3>
+      ${q.checklist.map((item, i) => `
+        <label class="check-item"><input type="checkbox" data-qchk="${q.num}-${i}"><span>${esc(item)}</span></label>
+      `).join('')}
+    </section>
+
+    <footer class="q-footer">
+      <div class="rate-row" aria-label="Оценить свой ответ">
+        <button type="button" class="rate-btn rate-low" data-rate-q="${q.num}" data-rate-val="low">Забыл<small>сегодня</small></button>
+        <button type="button" class="rate-btn rate-mid" data-rate-q="${q.num}" data-rate-val="mid">С подсказкой<small>завтра</small></button>
+        <button type="button" class="rate-btn rate-high" data-rate-q="${q.num}" data-rate-val="high">Ответил сам<small>интервал</small></button>
+      </div>
+      <div class="btn-row">
+        ${prev ? `<a class="btn btn-sm" href="#/q/${prev.num}">← № ${prev.num}</a>` : ''}
+        ${next ? `<a class="btn btn-sm btn-primary" href="#/q/${next.num}">№ ${next.num} →</a>` : ''}
+      </div>
+    </footer>
+  `;
+}
+
+function renderCatalog(isDetailView) {
+  const filtered = filterQuestions();
+  const activeQ = catalogState.selectedNum ? BY_NUM.get(catalogState.selectedNum) : null;
+
+  mainView.innerHTML = `
+    ${renderStorageWarning()}
+    ${renderStatusStrip()}
+    <div class="workbench${isDetailView ? ' is-detail' : ''}">
+      <aside class="rail" aria-label="Список вопросов к зачёту">
+        <div class="rail-controls">
+          <div class="search-wrap">
+            <input type="search" id="catalog-search" class="search-input" placeholder="Поиск: номер, мардер, сув, ось…" value="${esc(catalogState.query)}" aria-label="Поиск по вопросам">
+            <button type="button" class="search-clear" id="catalog-search-clear" aria-label="Очистить поиск" ${catalogState.query ? '' : 'hidden'}>✕</button>
+          </div>
+          <div class="filter-row" role="group" aria-label="Фильтр по разделам">
+            <button type="button" class="chip" data-sec-filter="all" aria-pressed="${catalogState.section === 'all'}">Все 31</button>
+            <button type="button" class="chip chip-scheme" id="filter-only-schemes" aria-pressed="${catalogState.onlySchemes}">Схемы (10)</button>
+            ${SECTIONS.map(s => `<button type="button" class="chip" data-sec-filter="${s.id}" aria-pressed="${catalogState.section === s.id}">${esc(s.title)}</button>`).join('')}
+          </div>
+        </div>
+        <ul class="rail-list" id="rail-list">${renderRailItems(filtered)}</ul>
+      </aside>
+      <article class="question-pane" id="question-pane">
+        ${renderQuestionDetail(activeQ)}
+      </article>
+    </div>
+  `;
+
+  bindCatalogControls();
+  bindQuestionInteractive(mainView);
+}
+
+function bindCatalogControls() {
+  const search = document.getElementById('catalog-search');
+  const clearBtn = document.getElementById('catalog-search-clear');
+  const listEl = document.getElementById('rail-list');
+  if (search) {
+    search.addEventListener('input', () => {
+      catalogState.query = search.value;
+      clearBtn.hidden = !search.value;
+      listEl.innerHTML = renderRailItems(filterQuestions());
     });
-    count.textContent = `Найдено ${matching.length} из ${questions.length}`;
-    results.innerHTML = matching.length ? `<ul class="catalog-list">${matching.map(question => `
-      <li><a class="catalog-row" href="#practice?id=${question.id}">
-        <span class="row-id">${questionNumber(question)}</span>
-        <span><strong class="item-title">${escapeHtml(question.question)}</strong><small class="item-meta">${escapeHtml(topics[question.topic])}</small></span>
-        <span class="tag row-state">${gradeName(question.id)}</span>
-      </a></li>`).join('')}</ul>` : '<p class="empty">Измените запрос или выберите другой фильтр.</p>';
+    search.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && search.value) {
+        search.value = '';
+        catalogState.query = '';
+        clearBtn.hidden = true;
+        listEl.innerHTML = renderRailItems(filterQuestions());
+      }
+    });
   }
-
-  input.addEventListener('input', filter);
-  topic.addEventListener('change', filter);
-  grade.addEventListener('change', filter);
-  filter();
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      catalogState.query = '';
+      search.value = '';
+      clearBtn.hidden = true;
+      listEl.innerHTML = renderRailItems(filterQuestions());
+      search.focus();
+    });
+  }
+  document.querySelectorAll('[data-sec-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      catalogState.section = btn.getAttribute('data-sec-filter');
+      document.querySelectorAll('[data-sec-filter]').forEach(b => {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      });
+      listEl.innerHTML = renderRailItems(filterQuestions());
+    });
+  });
+  const onlyBtn = document.getElementById('filter-only-schemes');
+  if (onlyBtn) {
+    onlyBtn.addEventListener('click', () => {
+      catalogState.onlySchemes = !catalogState.onlySchemes;
+      onlyBtn.setAttribute('aria-pressed', String(catalogState.onlySchemes));
+      listEl.innerHTML = renderRailItems(filterQuestions());
+    });
+  }
 }
 
-function createQueue(params) {
-  const id = params.get('id');
-  if (byId.has(id)) return [id];
-  const lesson = lessons.find(item => item.id === params.get('lesson'));
-  if (lesson) return [...lesson.practice];
-  if (params.get('scope') === 'all') return [...byId.keys()];
-  const due = [];
-  const unseen = [];
+function bindQuestionInteractive(root) {
+  root.querySelectorAll('[data-depth]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      catalogState.depth = btn.getAttribute('data-depth');
+      const pane = document.getElementById('question-pane');
+      const q = BY_NUM.get(catalogState.selectedNum);
+      if (pane && q) {
+        pane.innerHTML = renderQuestionDetail(q);
+        bindQuestionInteractive(pane);
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-rate-q]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const qNum = Number(btn.getAttribute('data-rate-q'));
+      const grade = btn.getAttribute('data-rate-val');
+      recordGrade(qNum, grade);
+      announce(`Вопрос ${qNum}: отмечено «${GRADE_LABELS[grade]}».`);
+      renderCatalog(parseRoute().name === 'question');
+    });
+  });
+
+  bindDiagramHosts(root);
+  bindFigureTriggers(root);
+}
+
+function bindDiagramHosts(root) {
+  root.querySelectorAll('[data-diagram-host]').forEach(host => {
+    const svgId = host.getAttribute('data-diagram-host');
+    const qNum = Number(host.getAttribute('data-q-num'));
+    const q = BY_NUM.get(qNum);
+    const def = DIAGRAMS[svgId];
+    const st = getDiagramState(svgId);
+    const isCompact = Boolean(host.closest('#schemes-diagram-container'));
+
+    const rerenderHost = () => {
+      const temp = document.createElement('div');
+      temp.innerHTML = renderDiagramWidget(q, { compact: isCompact });
+      const fresh = temp.firstElementChild;
+      host.replaceWith(fresh);
+      bindDiagramHosts(fresh.parentElement || document);
+      bindFigureTriggers(fresh);
+    };
+
+    host.querySelectorAll('[data-d-variant]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        st.variant = btn.getAttribute('data-d-variant');
+        st.activeId = null;
+        rerenderHost();
+      });
+    });
+
+    host.querySelectorAll('[data-d-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.getAttribute('data-d-mode');
+        st.mode = nextMode;
+        if (nextMode === 'mask') st.revealed = new Set();
+        st.activeId = null;
+        rerenderHost();
+      });
+    });
+
+    host.querySelectorAll('[data-node-id]').forEach(node => {
+      const activate = () => {
+        const id = node.getAttribute('data-node-id');
+        if (st.mode === 'mask') st.revealed.add(id);
+        st.activeId = id;
+        rerenderHost();
+      };
+      node.addEventListener('click', activate);
+      node.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          activate();
+        }
+      });
+    });
+
+    const nextBtn = host.querySelector('[data-d-next]');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        const ids = (svgId === 'q8' && st.variant === 'bmp') ? def.order.filter(k => k !== 'ptv') : def.order;
+        const hiddenId = ids.find(id => !st.revealed.has(id));
+        if (hiddenId) {
+          st.revealed.add(hiddenId);
+          st.activeId = hiddenId;
+          rerenderHost();
+        }
+      });
+    }
+
+    const revealAllBtn = host.querySelector('[data-d-reveal-all]');
+    if (revealAllBtn) {
+      revealAllBtn.addEventListener('click', () => {
+        def.order.forEach(id => st.revealed.add(id));
+        rerenderHost();
+      });
+    }
+
+    const zoomBtn = host.querySelector('[data-open-svg-zoom]');
+    if (zoomBtn) {
+      zoomBtn.addEventListener('click', () => openSvgModal(svgId));
+    }
+
+    const toggleScanBtn = host.querySelector('[data-toggle-scans]');
+    if (toggleScanBtn) {
+      toggleScanBtn.addEventListener('click', () => {
+        st.showScans = !st.showScans;
+        rerenderHost();
+      });
+    }
+
+    const schemeChk = host.querySelector('[data-toggle-scheme]');
+    if (schemeChk) {
+      schemeChk.addEventListener('change', () => {
+        toggleSchemeMastered(qNum, schemeChk.checked);
+        announce(`Схема № ${qNum}: ${schemeChk.checked ? 'отмечена как уверенная' : 'снята отметка'}.`);
+        const s = getStats();
+        const stripCounter = document.querySelector('#schemes-count-live');
+        if (stripCounter) stripCounter.textContent = `${s.schemesDone} из ${s.schemesTotal}`;
+      });
+    }
+  });
+}
+
+function bindFigureTriggers(root) {
+  root.querySelectorAll('[data-open-figure]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openImageModal(
+        btn.getAttribute('data-open-figure'),
+        btn.getAttribute('data-fig-caption') || 'Рисунок из учебника',
+        btn.getAttribute('data-fig-page') || '',
+      );
+    });
+  });
+}
+
+// ---- Раздел 2: Тренировка (SRS + активное воспроизведение) ----
+function initPracticeQueue(scope) {
+  practiceState.scope = scope;
   const today = dayKey();
-  for (const id of byId.keys()) {
-    if (!progress[id]) unseen.push(id);
-    else if (progress[id].due <= today) due.push(id);
+  let nums = [];
+  if (scope === 'due') {
+    nums = QUESTIONS.filter(q => !progress[q.id] || progress[q.id].due <= today).map(q => q.num);
+  } else if (scope === 'weak') {
+    nums = QUESTIONS.filter(q => !progress[q.id] || progress[q.id].grade !== 'high').map(q => q.num);
+  } else if (scope === 'schemes') {
+    nums = [...REQUIRED_SCHEME_NUMS];
+  } else if (scope.startsWith('section:')) {
+    const secId = scope.slice(8);
+    nums = QUESTIONS.filter(q => q.section === secId).map(q => q.num);
+  } else {
+    nums = QUESTIONS.map(q => q.num);
   }
-  due.sort((left, right) => progress[left].due.localeCompare(progress[right].due) || progress[left].at - progress[right].at);
-  return [...due, ...unseen];
+  practiceState.queue = nums;
+  practiceState.idx = 0;
+  practiceState.showHint = false;
+  practiceState.showAnswer = false;
+  practiceState.doneCount = 0;
+  practiceState.sessionStats = { low: 0, mid: 0, high: 0 };
 }
 
-function sourceMarkup(question) {
-  const source = sources[question.source];
-  const syllabus = question.syllabus && question.source !== 'syllabus' ? ` · Тема № ${question.syllabus} в перечне` : '';
-  const label = question.source === 'syllabus' ? `${source.label}, № ${question.syllabus}` : source.label;
-  return `<p class="source">${source.url ? `<a href="${escapeHtml(source.url)}">${escapeHtml(label)}</a>` : escapeHtml(label)}${escapeHtml(syllabus)}</p>`;
+function formatTimer(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function diagramMarkup(items, caption) {
-  return items ? `<figure class="diagram"><ol class="sequence" style="--columns:${items.length}">
-    ${items.map(([title, detail]) => `<li><strong>${escapeHtml(title)}</strong><small>${escapeHtml(detail)}</small></li>`).join('')}</ol>
-    <figcaption>${escapeHtml(caption)}</figcaption></figure>` : '';
-}
+function renderPractice() {
+  const qNum = practiceState.queue[practiceState.idx];
+  const q = qNum ? BY_NUM.get(qNum) : null;
+  const totalQ = practiceState.queue.length;
+  const scopeOptions = [
+    { id: 'all', label: 'Все 31' },
+    { id: 'due', label: 'К повторению' },
+    { id: 'weak', label: 'Слабые / новые' },
+    { id: 'schemes', label: 'Только схемы (10)' },
+    ...SECTIONS.map(s => ({ id: `section:${s.id}`, label: s.title })),
+  ];
 
-function answerMarkup(question) {
-  return `<h3 class="answer-heading" tabindex="-1">Краткий ответ</h3>
-    <p class="short-answer">${escapeHtml(question.answer)}</p>${diagramMarkup(question.diagram, question.caption)}
-    <h3>Сверьте свой ответ</h3>
-    <ul class="checklist">${question.check.map(point => `<li>${escapeHtml(point)}</li>`).join('')}</ul>
-    <details><summary>Пояснение и пример</summary><p>${escapeHtml(question.detail)}</p></details>${sourceMarkup(question)}`;
-}
+  mainView.innerHTML = `
+    <div class="page-head">
+      <h1>Тренировка устного ответа</h1>
+      <p>Сначала попробуйте ответить вслух, не открывая текст. Если нужно – нажмите «План» или <kbd>Space</kbd>, затем оцените себя клавишами <kbd>1</kbd>–<kbd>3</kbd>.</p>
+    </div>
 
-function ratingMarkup(grade = null) {
-  return `<div class="rating"><h3>Как получилось?</h3><div class="actions">
-    ${Object.entries(gradeLabels).map(([id, label]) => `<button type="button" class="button rate-${id}" data-grade="${id}" ${grade !== null ? `aria-pressed="${id === grade}"` : ''}>${label}</button>`).join('')}
-    </div><p class="small muted rate-note">${grade ? `Следующее повторение – ${gradeTimes[grade]}.` : 'Самооценка определяет, когда вопрос вернётся в очередь.'}</p></div>`;
-}
+    <div class="filter-row" style="margin-bottom:16px" role="group" aria-label="Выбор набора вопросов">
+      ${scopeOptions.map(o => `<button type="button" class="chip" data-p-scope="${esc(o.id)}" aria-pressed="${practiceState.scope === o.id}">${esc(o.label)}</button>`).join('')}
+    </div>
 
-function timerMarkup() {
-  return `<div class="timer-box"><p class="eyeline">Таймер ответа</p><p class="timer" data-clock>1:30</p>
-    <div class="actions"><button class="button secondary" data-clock-toggle type="button">Запустить</button>
-    <button class="button quiet" data-clock-reset type="button" hidden>Сбросить</button></div></div>`;
-}
+    <div class="practice-layout">
+      <section class="practice-card" id="practice-card">
+        ${!q ? `
+          <h2>Сессия завершена</h2>
+          <p class="muted">Ответов в этой сессии: ${practiceState.doneCount}. Ответил сам: ${practiceState.sessionStats.high}, с подсказкой: ${practiceState.sessionStats.mid}, забыл: ${practiceState.sessionStats.low}.</p>
+          <div class="btn-row" style="margin-top:14px">
+            <button type="button" class="btn btn-primary" id="btn-practice-restart">Пройти этот набор снова</button>
+            <a class="btn" href="#/exam?mode=ticket">Перейти к пробному билету</a>
+          </div>
+        ` : `
+          <div class="q-meta-line">
+            <span class="badge tabular">Вопрос ${padNum(q.num)}</span>
+            <span class="badge tabular">Карточка ${practiceState.idx + 1} из ${totalQ}</span>
+            ${q.hasRequiredScheme ? '<span class="badge badge-scheme">Нужна схема</span>' : ''}
+            ${gradeBadgeMarkup(q)}
+          </div>
+          <h2 class="q-title" style="margin-bottom:14px">${esc(q.title)}</h2>
 
-function attachTimer() {
-  const clock = view.querySelector('[data-clock]');
-  if (!clock) return;
-  const toggle = view.querySelector('[data-clock-toggle]');
-  const reset = view.querySelector('[data-clock-reset]');
-  let remaining = 90000;
-  let deadline = 0;
-  let interval;
+          ${!practiceState.showAnswer ? `
+            <p class="muted">Ответьте вслух своими словами (определение → перечень → пояснение/цифры).</p>
+            <div class="btn-row" style="margin-top:16px">
+              <button type="button" class="btn btn-primary" id="btn-p-reveal">Показать ответ <span class="small" style="opacity:.8">(Space)</span></button>
+              <button type="button" class="btn" id="btn-p-hint">${practiceState.showHint ? 'Скрыть опорный план' : 'Подсказка (план)'}</button>
+              <button type="button" class="btn" id="btn-p-skip">Пропустить</button>
+            </div>
+            ${practiceState.showHint ? `<div class="callout-box" style="margin-top:16px"><strong>Опорный план</strong><ol style="margin:0">${q.plan.map(p => `<li>${esc(p)}</li>`).join('')}</ol></div>` : ''}
+          ` : `
+            <div class="btn-row" style="margin-bottom:14px">
+              <button type="button" class="btn btn-sm" id="btn-p-hide">Скрыть ответ</button>
+              <a class="btn btn-sm" href="#/q/${q.num}">Открыть подробный разбор № ${q.num}</a>
+            </div>
+            <div class="callout-box"><strong>Краткий ответ</strong>${esc(q.shortAnswer)}</div>
+            ${renderMnemonic(q)}
+            ${q.svgId ? renderDiagramWidget(q, { compact: true }) : ''}
+            ${!q.svgId && q.figures?.length ? renderFiguresGrid(q.figures, 'Иллюстрация из пособия') : ''}
+            <div class="checklist-box">
+              <h3>Критерии самопроверки</h3>
+              ${q.checklist.map((item, i) => `<label class="check-item"><input type="checkbox" data-pchk="${i}"><span>${esc(item)}</span></label>`).join('')}
+            </div>
+            <div style="margin-top:18px">
+              <p class="small muted" style="margin-bottom:8px">Как получилось? (клавиши 1, 2, 3)</p>
+              <div class="rate-row">
+                <button type="button" class="rate-btn rate-low" data-p-rate="low">1. Забыл<small>через 2 карточки</small></button>
+                <button type="button" class="rate-btn rate-mid" data-p-rate="mid">2. С подсказкой<small>завтра</small></button>
+                <button type="button" class="rate-btn rate-high" data-p-rate="high">3. Ответил сам<small>через 3–30 дн.</small></button>
+              </div>
+            </div>
+          `}
+        `}
+      </section>
 
-  function display() {
-    const seconds = Math.ceil(remaining / 1000);
-    clock.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      <aside class="practice-side">
+        <h2 style="font-family:var(--font-sans);font-size:1rem;margin-bottom:6px">Прогресс сессии</h2>
+        <div class="small muted tabular">Пройдено: ${practiceState.doneCount} | Осталось: ${Math.max(0, totalQ - practiceState.idx)}</div>
+        <div class="progress-bar"><span style="width:${totalQ ? Math.round((practiceState.idx / totalQ) * 100) : 100}%"></span></div>
+        <hr style="border:0;border-top:1px solid var(--border);margin:14px 0">
+        <h2 style="font-family:var(--font-sans);font-size:0.95rem;margin-bottom:2px">Таймер ответа</h2>
+        <div class="timer-readout" id="practice-timer-display">${formatTimer(practiceState.timerSec)}</div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" id="btn-p-timer-toggle">${practiceState.timerRunning ? 'Пауза' : 'Запустить'}</button>
+          <button type="button" class="btn btn-sm" id="btn-p-timer-reset">1:30</button>
+          <button type="button" class="btn btn-sm" id="btn-p-timer-3m">3:00</button>
+        </div>
+      </aside>
+    </div>
+  `;
+
+  document.querySelectorAll('[data-p-scope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sc = btn.getAttribute('data-p-scope');
+      initPracticeQueue(sc);
+      renderPractice();
+    });
+  });
+
+  const restartBtn = document.getElementById('btn-practice-restart');
+  if (restartBtn) {
+    restartBtn.addEventListener('click', () => {
+      initPracticeQueue(practiceState.scope);
+      renderPractice();
+    });
   }
 
-  function tick() {
-    remaining = Math.max(0, deadline - Date.now());
-    display();
-    if (remaining === 0) {
-      stop();
-      toggle.textContent = 'Запустить снова';
-      signal('Время ответа вышло.');
+  const revealBtn = document.getElementById('btn-p-reveal');
+  if (revealBtn) revealBtn.addEventListener('click', () => { practiceState.showAnswer = true; renderPractice(); });
+  const hideBtn = document.getElementById('btn-p-hide');
+  if (hideBtn) hideBtn.addEventListener('click', () => { practiceState.showAnswer = false; renderPractice(); });
+  const hintBtn = document.getElementById('btn-p-hint');
+  if (hintBtn) hintBtn.addEventListener('click', () => { practiceState.showHint = !practiceState.showHint; renderPractice(); });
+  const skipBtn = document.getElementById('btn-p-skip');
+  if (skipBtn) skipBtn.addEventListener('click', () => {
+    practiceState.idx++;
+    practiceState.showHint = false;
+    practiceState.showAnswer = false;
+    renderPractice();
+  });
+
+  document.querySelectorAll('[data-p-rate]').forEach(btn => {
+    btn.addEventListener('click', () => submitPracticeRate(btn.getAttribute('data-p-rate')));
+  });
+
+  const timerToggle = document.getElementById('btn-p-timer-toggle');
+  if (timerToggle) {
+    timerToggle.addEventListener('click', () => {
+      if (practiceState.timerRunning) {
+        clearInterval(practiceState.timerHandle);
+        practiceState.timerHandle = null;
+        practiceState.timerRunning = false;
+      } else {
+        practiceState.timerRunning = true;
+        practiceState.timerHandle = setInterval(() => {
+          practiceState.timerSec = Math.max(0, practiceState.timerSec - 1);
+          const el = document.getElementById('practice-timer-display');
+          if (el) el.textContent = formatTimer(practiceState.timerSec);
+          if (practiceState.timerSec === 0) {
+            clearInterval(practiceState.timerHandle);
+            practiceState.timerHandle = null;
+            practiceState.timerRunning = false;
+            announce('Время ответа истекло.');
+            const t = document.getElementById('btn-p-timer-toggle');
+            if (t) t.textContent = 'Запустить';
+          }
+        }, 1000);
+      }
+      timerToggle.textContent = practiceState.timerRunning ? 'Пауза' : 'Запустить';
+    });
+  }
+  const tReset = document.getElementById('btn-p-timer-reset');
+  if (tReset) tReset.addEventListener('click', () => {
+    practiceState.timerSec = 90;
+    document.getElementById('practice-timer-display').textContent = formatTimer(90);
+  });
+  const t3m = document.getElementById('btn-p-timer-3m');
+  if (t3m) t3m.addEventListener('click', () => {
+    practiceState.timerSec = 180;
+    document.getElementById('practice-timer-display').textContent = formatTimer(180);
+  });
+
+  bindDiagramHosts(mainView);
+  bindFigureTriggers(mainView);
+}
+
+function submitPracticeRate(grade) {
+  const qNum = practiceState.queue[practiceState.idx];
+  if (!qNum) return;
+  recordGrade(qNum, grade);
+  practiceState.doneCount++;
+  practiceState.sessionStats[grade]++;
+  // Если «Забыл» – вернуть через 2 карточки в текущей сессии
+  if (grade === 'low') {
+    const insertAt = Math.min(practiceState.queue.length, practiceState.idx + 3);
+    practiceState.queue.splice(insertAt, 0, qNum);
+  }
+  practiceState.idx++;
+  practiceState.showHint = false;
+  practiceState.showAnswer = false;
+  announce(`Оценено: ${GRADE_LABELS[grade]}.`);
+  renderPractice();
+}
+
+// ---- Раздел 3: Схемы, цифры, сравнения и условные знаки ----
+function renderSchemes(activeTab, selectedNum) {
+  const validTab = ['diagrams', 'numbers', 'compare', 'symbols'].includes(activeTab) ? activeTab : 'diagrams';
+  const s = getStats();
+  const targetNum = REQUIRED_SCHEME_NUMS.includes(selectedNum) ? selectedNum : REQUIRED_SCHEME_NUMS[0];
+  const targetQ = BY_NUM.get(targetNum);
+
+  let bodyHtml = '';
+  if (validTab === 'diagrams') {
+    bodyHtml = `
+      <div class="schemes-picker" role="group" aria-label="10 обязательных схем">
+        ${REQUIRED_SCHEME_NUMS.map(num => {
+          const q = BY_NUM.get(num);
+          const ok = masteredSchemes.has(num);
+          return `<a class="btn btn-sm ${num === targetNum ? 'btn-primary' : ''}" href="#/schemes?tab=diagrams&q=${num}">${ok ? '✓ ' : ''}№ ${num} ${esc(q.shortTitle.replace(' (структура и БЧС)', '').replace(' (схема)', ''))}</a>`;
+        }).join('')}
+      </div>
+      <div id="schemes-diagram-container">
+        <div class="q-meta-line" style="margin-bottom:6px">
+          <span class="badge tabular">Вопрос № ${targetQ.num}</span>
+          <a class="small" href="#/q/${targetQ.num}">Открыть полный текст ответа</a>
+        </div>
+        ${renderDiagramWidget(targetQ, { compact: true })}
+      </div>
+    `;
+  } else if (validTab === 'numbers') {
+    const item = NUMBERS_QUIZ[numbersState.order[numbersState.idx]];
+    const isFinished = numbersState.idx >= NUMBERS_QUIZ.length;
+    bodyHtml = `
+      <section class="panel" style="max-width:780px">
+        <div class="q-meta-line">
+          <span class="badge tabular">Тренажёр цифр и БЧС</span>
+          <span class="badge tabular">Верно: ${numbersState.correct} из ${numbersState.total}</span>
+          ${!isFinished ? `<span class="badge tabular">Вопрос ${numbersState.idx + 1} / ${NUMBERS_QUIZ.length}</span>` : ''}
+        </div>
+        ${isFinished ? `
+          <h2>Все 24 вопроса пройдены</h2>
+          <p class="muted">Результат: <strong>${numbersState.correct} из ${NUMBERS_QUIZ.length}</strong>.</p>
+          <button type="button" class="btn btn-primary" id="btn-num-restart">Начать заново в случайном порядке</button>
+        ` : `
+          <h2 class="q-title" style="font-size:1.3rem;margin-bottom:6px">${esc(item.prompt)}</h2>
+          <p class="small muted">Единицы измерения: ${esc(item.unit)} · к вопросу <a href="#/q/${item.qNum}">№ ${item.qNum}</a></p>
+          <div class="quiz-grid">
+            ${item.options.map(opt => {
+              let cls = 'quiz-opt';
+              if (numbersState.answered !== null) {
+                if (opt === item.answer) cls += ' is-correct';
+                else if (opt === numbersState.answered) cls += ' is-wrong';
+              }
+              return `<button type="button" class="${cls}" data-num-opt="${esc(opt)}" ${numbersState.answered !== null ? 'disabled' : ''}>${esc(opt)} <span class="muted small">${esc(item.unit)}</span></button>`;
+            }).join('')}
+          </div>
+          ${numbersState.answered !== null ? `
+            <div class="callout-box">
+              <strong>${numbersState.answered === item.answer ? 'Верно!' : `Правильный ответ: ${esc(item.answer)} ${esc(item.unit)}`}</strong>
+              ${esc(item.explanation)} <span class="muted small">(${esc(item.page)})</span>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-num-next">${numbersState.idx + 1 < NUMBERS_QUIZ.length ? 'Следующая цифра' : 'Показать итог'}</button>
+          ` : ''}
+        `}
+      </section>
+    `;
+  } else if (validTab === 'compare') {
+    bodyHtml = `
+      <section class="panel" style="margin-bottom:20px">
+        <h2 style="font-size:1.25rem">${esc(BATTALION_COMPARISON.title)}</h2>
+        <p class="small muted">${esc(BATTALION_COMPARISON.note)}</p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr>${BATTALION_COMPARISON.columns.map(c => `<th scope="col">${esc(c)}</th>`).join('')}</tr></thead>
+            <tbody>${BATTALION_COMPARISON.rows.map(r => `<tr>${r.map((c, i) => i === 0 ? `<th scope="row">${esc(c)}</th>` : `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <h2 style="font-size:1.25rem;margin-bottom:10px">8 главных пар «Не перепутай»</h2>
+      ${CONFUSE_PAIRS.map(p => renderConfuseBox({
+        title: p.title,
+        rows: [{ aspect: p.aspect, leftLabel: p.leftLabel, left: p.left, rightLabel: p.rightLabel, right: p.right }],
+        tip: p.tip,
+      })).join('')}
+    `;
+  } else {
+    bodyHtml = `
+      <p class="muted" style="margin-bottom:14px">12 базовых условных обозначений, которые встречаются в вопросах № 8–11, 14–16, 18, 29 и 30. Красный – свои подразделения, синий – противник.</p>
+      <div class="symbols-grid">
+        ${TACTICAL_SYMBOLS.map(sym => `
+          <article class="symbol-card">
+            ${sym.svg}
+            <div>
+              <h3>${esc(sym.label)}</h3>
+              <p>${esc(sym.desc)}</p>
+            </div>
+          </article>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  mainView.innerHTML = `
+    <div class="page-head" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:10px">
+      <div>
+        <h1>Схемы и цифры</h1>
+        <p>Интерактивные тактические схемы (3 режима), тренажёр БЧС и нормативов, сравнение батальонов и памятка знаков.</p>
+      </div>
+      <span class="badge badge-ok tabular">Схемы: <span id="schemes-count-live">${s.schemesDone} из ${s.schemesTotal}</span></span>
+    </div>
+
+    <div class="tablist" role="tablist" aria-label="Подразделы практикума">
+      <a class="tab-btn" role="tab" href="#/schemes?tab=diagrams&q=${targetNum}" aria-selected="${validTab === 'diagrams'}" style="text-decoration:none">10 схем</a>
+      <a class="tab-btn" role="tab" href="#/schemes?tab=numbers" aria-selected="${validTab === 'numbers'}" style="text-decoration:none">Тренажёр цифр</a>
+      <a class="tab-btn" role="tab" href="#/schemes?tab=compare" aria-selected="${validTab === 'compare'}" style="text-decoration:none">Таблицы и пары</a>
+      <a class="tab-btn" role="tab" href="#/schemes?tab=symbols" aria-selected="${validTab === 'symbols'}" style="text-decoration:none">Условные знаки</a>
+    </div>
+
+    ${bodyHtml}
+  `;
+
+  if (validTab === 'diagrams') {
+    bindDiagramHosts(mainView);
+    bindFigureTriggers(mainView);
+  } else if (validTab === 'numbers') {
+    document.querySelectorAll('[data-num-opt]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const picked = btn.getAttribute('data-num-opt');
+        const item = NUMBERS_QUIZ[numbersState.order[numbersState.idx]];
+        numbersState.answered = picked;
+        numbersState.total++;
+        if (picked === item.answer) numbersState.correct++;
+        renderSchemes('numbers', targetNum);
+      });
+    });
+    const nextBtn = document.getElementById('btn-num-next');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        numbersState.idx++;
+        numbersState.answered = null;
+        renderSchemes('numbers', targetNum);
+      });
+    }
+    const restartBtn = document.getElementById('btn-num-restart');
+    if (restartBtn) {
+      restartBtn.addEventListener('click', () => {
+        numbersState.order = NUMBERS_QUIZ.map((_, i) => i).sort(() => Math.random() - 0.5);
+        numbersState.idx = 0;
+        numbersState.answered = null;
+        numbersState.correct = 0;
+        numbersState.total = 0;
+        renderSchemes('numbers', targetNum);
+      });
+    }
+  }
+}
+
+// ---- Раздел 4: Пробный билет и «15 минут до зачёта» ----
+function drawTicket(size) {
+  let pool = QUESTIONS.filter(q => !ticketUsed.has(q.num));
+  if (pool.length < size) {
+    ticketUsed.clear();
+    pool = [...QUESTIONS];
+  }
+  const chosen = [];
+  const usedSections = new Set();
+  const shuffled = [...pool].sort(() => Math.random() - 0.5);
+
+  for (const q of shuffled) {
+    if (chosen.length >= size) break;
+    if (!usedSections.has(q.section)) {
+      chosen.push(q.num);
+      usedSections.add(q.section);
+    }
+  }
+  for (const q of shuffled) {
+    if (chosen.length >= size) break;
+    if (!chosen.includes(q.num)) chosen.push(q.num);
+  }
+  chosen.forEach(n => ticketUsed.add(n));
+  saveJson(STORAGE.deck, [...ticketUsed]);
+
+  examState.size = size;
+  examState.ticketNums = chosen;
+  examState.phase = 'prep';
+  examState.debriefIdx = 0;
+  examState.debriefGrades = {};
+  examState.debriefShowAnswer = false;
+
+  if (examState.timerHandle) clearInterval(examState.timerHandle);
+  examState.timerLeft = examState.timerMinutes * 60;
+  examState.timerHandle = null;
+  renderExam();
+}
+
+function renderExam() {
+  const isCram = examState.mode === 'cram15';
+  mainView.innerHTML = `
+    <div class="page-head">
+      <h1>${isCram ? 'До зачёта 15 минут' : 'Пробный билет'}</h1>
+      <p>${isCram ? 'Режим быстрого повторения: просмотр НЕ меняет ваши оценки в интервальном повторении.' : 'Состав реального билета зависит от преподавателя. По умолчанию тянутся 3 вопроса из разных разделов без повторов.'}</p>
+    </div>
+
+    <div class="tablist" role="tablist" aria-label="Режим экзамена">
+      <a class="tab-btn" role="tab" href="#/exam?mode=ticket" aria-selected="${!isCram}" style="text-decoration:none">Пробный билет</a>
+      <a class="tab-btn" role="tab" href="#/exam?mode=cram15" aria-selected="${isCram}" style="text-decoration:none">15 минут до зачёта</a>
+    </div>
+
+    ${isCram ? renderCram15() : renderTicketView()}
+  `;
+
+  if (isCram) {
+    bindFigureTriggers(mainView);
+  } else {
+    bindTicketControls();
+    bindDiagramHosts(mainView);
+    bindFigureTriggers(mainView);
+  }
+}
+
+function renderTicketView() {
+  if (examState.phase === 'idle') {
+    return `<section class="ticket-sheet">
+      <h2 style="font-size:1.3rem">Настройки билета</h2>
+      <div style="display:flex;flex-wrap:wrap;gap:18px;margin:16px 0 22px">
+        <div>
+          <span class="small muted" style="display:block;margin-bottom:5px">Вопросов в билете</span>
+          <div class="seg-group" role="group" aria-label="Число вопросов">
+            ${[2, 3, 4].map(n => `<button type="button" class="seg-btn" data-t-size="${n}" aria-pressed="${examState.size === n}">${n} вопр.</button>`).join('')}
+          </div>
+        </div>
+        <div>
+          <span class="small muted" style="display:block;margin-bottom:5px">Таймер подготовки</span>
+          <div class="seg-group" role="group" aria-label="Таймер подготовки">
+            ${[0, 10, 15].map(m => `<button type="button" class="seg-btn" data-t-min="${m}" aria-pressed="${examState.timerMinutes === m}">${m === 0 ? 'Без таймера' : `${m} мин`}</button>`).join('')}
+          </div>
+        </div>
+      </div>
+      <p class="small muted tabular" style="margin-bottom:16px">Осталось невыпавших вопросов в колоде: ${QUESTIONS.length - ticketUsed.size} из ${QUESTIONS.length}.</p>
+      <button type="button" class="btn btn-primary" id="btn-draw-ticket">Вытянуть билет</button>
+    </section>`;
+  }
+
+  if (examState.phase === 'prep') {
+    return `<section class="ticket-sheet">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+        <div>
+          <h2 style="font-size:1.3rem;margin:0">Билет (${examState.ticketNums.length} вопроса)</h2>
+          <p class="small muted" style="margin:2px 0 0">Подготовьте план ответа и нарисуйте схемы на черновике без подсказок.</p>
+        </div>
+        ${examState.timerMinutes > 0 ? `<div style="text-align:right">
+          <div class="timer-readout" id="exam-timer-display" style="margin:0;font-size:1.65rem">${formatTimer(examState.timerLeft)}</div>
+          <button type="button" class="btn btn-sm" id="btn-exam-timer-start">${examState.timerHandle ? 'Пауза' : 'Запустить таймер'}</button>
+        </div>` : ''}
+      </div>
+      <ol class="ticket-list">
+        ${examState.ticketNums.map((num, idx) => {
+          const q = BY_NUM.get(num);
+          return `<li>
+            <span class="ticket-idx">${idx + 1}</span>
+            <div>
+              <strong>№ ${q.num}. ${esc(q.title)}</strong>
+              <div class="q-item-meta">${q.hasRequiredScheme ? '<span class="badge badge-scheme">Нужна схема</span>' : ''}</div>
+            </div>
+          </li>`;
+        }).join('')}
+      </ol>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" id="btn-start-debrief">Готов отвечать – перейти к разбору</button>
+        <button type="button" class="btn" id="btn-draw-ticket">Вытянуть другой билет</button>
+      </div>
+    </section>`;
+  }
+
+  if (examState.phase === 'debrief') {
+    const qNum = examState.ticketNums[examState.debriefIdx];
+    const q = BY_NUM.get(qNum);
+    return `<section class="ticket-sheet">
+      <div class="q-meta-line">
+        <span class="badge tabular">Разбор вопроса ${examState.debriefIdx + 1} из ${examState.ticketNums.length}</span>
+        <span class="badge tabular">№ ${q.num}</span>
+        ${q.hasRequiredScheme ? '<span class="badge badge-scheme">Обязательная схема</span>' : ''}
+      </div>
+      <h2 class="q-title" style="font-size:1.35rem;margin-bottom:14px">${esc(q.title)}</h2>
+      ${!examState.debriefShowAnswer ? `
+        <p class="muted">Ответьте на вопрос вслух, затем откройте образец для сверки.</p>
+        <button type="button" class="btn btn-primary" id="btn-debrief-reveal">Показать эталон ответа</button>
+      ` : `
+        <div class="callout-box"><strong>Краткий ответ</strong>${esc(q.shortAnswer)}</div>
+        ${q.svgId ? renderDiagramWidget(q, { compact: true }) : ''}
+        <p class="small muted" style="margin:14px 0 8px">Как ответили?</p>
+        <div class="rate-row">
+          <button type="button" class="rate-btn rate-low" data-d-rate="low">Забыл</button>
+          <button type="button" class="rate-btn rate-mid" data-d-rate="mid">С подсказкой</button>
+          <button type="button" class="rate-btn rate-high" data-d-rate="high">Ответил сам</button>
+        </div>
+      `}
+    </section>`;
+  }
+
+  const failed = examState.ticketNums.filter(n => examState.debriefGrades[n] !== 'high');
+  return `<section class="ticket-sheet">
+    <h2 style="font-size:1.35rem">Билет разобран</h2>
+    <ol class="ticket-list">
+      ${examState.ticketNums.map((num, idx) => {
+        const q = BY_NUM.get(num);
+        const g = examState.debriefGrades[num];
+        const cls = g === 'high' ? 'badge-ok' : g === 'mid' ? 'badge-mid' : 'badge-low';
+        return `<li>
+          <span class="ticket-idx">${idx + 1}</span>
+          <div style="flex:1">
+            <a href="#/q/${q.num}"><strong>№ ${q.num}. ${esc(q.shortTitle)}</strong></a>
+            <div style="margin-top:4px"><span class="badge ${cls}">${esc(GRADE_LABELS[g] || 'Без оценки')}</span></div>
+          </div>
+        </li>`;
+      }).join('')}
+    </ol>
+    <div class="btn-row">
+      ${failed.length ? `<button type="button" class="btn btn-primary" id="btn-retry-failed">Повторить пропущенное (${failed.length})</button>` : ''}
+      <button type="button" class="btn" id="btn-draw-ticket">Новый билет</button>
+    </div>
+  </section>`;
+}
+
+function bindTicketControls() {
+  document.querySelectorAll('[data-t-size]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      examState.size = Number(btn.getAttribute('data-t-size'));
+      renderExam();
+    });
+  });
+  document.querySelectorAll('[data-t-min]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      examState.timerMinutes = Number(btn.getAttribute('data-t-min'));
+      renderExam();
+    });
+  });
+  const drawBtn = document.getElementById('btn-draw-ticket');
+  if (drawBtn) drawBtn.addEventListener('click', () => drawTicket(examState.size));
+
+  const timerBtn = document.getElementById('btn-exam-timer-start');
+  if (timerBtn) {
+    timerBtn.addEventListener('click', () => {
+      if (examState.timerHandle) {
+        clearInterval(examState.timerHandle);
+        examState.timerHandle = null;
+        timerBtn.textContent = 'Продолжить';
+      } else {
+        timerBtn.textContent = 'Пауза';
+        examState.timerHandle = setInterval(() => {
+          examState.timerLeft = Math.max(0, examState.timerLeft - 1);
+          const el = document.getElementById('exam-timer-display');
+          if (el) el.textContent = formatTimer(examState.timerLeft);
+          if (examState.timerLeft === 0) {
+            clearInterval(examState.timerHandle);
+            examState.timerHandle = null;
+            announce('Время подготовки билета вышло.');
+          }
+        }, 1000);
+      }
+    });
+  }
+
+  const debriefBtn = document.getElementById('btn-start-debrief');
+  if (debriefBtn) {
+    debriefBtn.addEventListener('click', () => {
+      if (examState.timerHandle) { clearInterval(examState.timerHandle); examState.timerHandle = null; }
+      examState.phase = 'debrief';
+      examState.debriefIdx = 0;
+      examState.debriefShowAnswer = false;
+      renderExam();
+    });
+  }
+
+  const revealBtn = document.getElementById('btn-debrief-reveal');
+  if (revealBtn) revealBtn.addEventListener('click', () => { examState.debriefShowAnswer = true; renderExam(); });
+
+  document.querySelectorAll('[data-d-rate]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const g = btn.getAttribute('data-d-rate');
+      const num = examState.ticketNums[examState.debriefIdx];
+      recordGrade(num, g);
+      examState.debriefGrades[num] = g;
+      if (examState.debriefIdx + 1 < examState.ticketNums.length) {
+        examState.debriefIdx++;
+        examState.debriefShowAnswer = false;
+      } else {
+        examState.phase = 'done';
+      }
+      renderExam();
+    });
+  });
+
+  const retryBtn = document.getElementById('btn-retry-failed');
+  if (retryBtn) {
+    retryBtn.addEventListener('click', () => {
+      const failed = examState.ticketNums.filter(n => examState.debriefGrades[n] !== 'high');
+      practiceState.scope = 'weak';
+      practiceState.queue = failed;
+      practiceState.idx = 0;
+      practiceState.showHint = false;
+      practiceState.showAnswer = false;
+      practiceState.doneCount = 0;
+      practiceState.sessionStats = { low: 0, mid: 0, high: 0 };
+      window.location.hash = '#/practice';
+    });
+  }
+}
+
+function renderCram15() {
+  const weakList = QUESTIONS.filter(q => !progress[q.id] || progress[q.id].grade !== 'high').slice(0, 10);
+  return `
+    <section class="cram-stage">
+      <h2 style="font-size:1.2rem">Шаг 1 (5 минут) – слабые и новые вопросы</h2>
+      <p class="small muted">Проговорите одной фразой определение и число пунктов. Просмотр не меняет ваши оценки.</p>
+      ${weakList.length ? weakList.map(q => `
+        <div class="cram-row">
+          <strong class="tabular muted">№ ${padNum(q.num)}</strong>
+          <div><strong>${esc(q.shortTitle)}</strong><br><span class="small muted">${esc(q.plan[0])}</span></div>
+          <a class="btn btn-sm" href="#/q/${q.num}">Открыть</a>
+        </div>
+      `).join('') : '<p class="badge badge-ok">Все 31 вопрос отмечены как уверенные!</p>'}
+    </section>
+
+    <section class="cram-stage">
+      <h2 style="font-size:1.2rem">Шаг 2 (5 минут) – 8 пар «Не перепутай»</h2>
+      ${CONFUSE_PAIRS.map(p => renderConfuseBox({
+        title: p.title,
+        rows: [{ aspect: p.aspect, leftLabel: p.leftLabel, left: p.left, rightLabel: p.rightLabel, right: p.right }],
+        tip: p.tip,
+      })).join('')}
+    </section>
+
+    <section class="cram-stage">
+      <h2 style="font-size:1.2rem">Шаг 3 (5 минут) – 10 обязательных схем</h2>
+      <p class="small muted" style="margin-bottom:12px">Пробегите глазами все схемы. Нажмите на любой рисунок, чтобы открыть его крупно.</p>
+      <div class="figures-grid">
+        ${REQUIRED_SCHEME_NUMS.map(num => {
+          const q = BY_NUM.get(num);
+          const fig = q.figures[0];
+          return `<figure class="scan-card">
+            <button type="button" class="scan-frame" data-open-figure="${esc(fig.src)}" data-fig-caption="№ ${q.num}. ${esc(fig.caption)}" data-fig-page="${esc(fig.page)}">
+              <img src="${esc(fig.src)}" alt="№ ${q.num}. ${esc(fig.caption)}" loading="lazy" style="max-height:190px">
+            </button>
+            <figcaption>
+              <a href="#/schemes?tab=diagrams&q=${q.num}"><strong>№ ${q.num}. ${esc(q.shortTitle)}</strong></a>
+              ${masteredSchemes.has(num) ? '<span class="badge badge-ok">✓</span>' : ''}
+            </figcaption>
+          </figure>`;
+        }).join('')}
+      </div>
+    </section>
+  `;
+}
+
+// ---- Модальные окна (<dialog>) ----
+function openImageModal(src, caption, page) {
+  zoomLevel = 1;
+  figureTitle.textContent = page ? `Рисунок из учебника (${page})` : 'Рисунок из учебника';
+  figureCaption.textContent = caption;
+  figureStage.innerHTML = `<img src="${esc(src)}" alt="${esc(caption)}" id="zoom-target" style="max-width:100%;height:auto">`;
+  if (!figureDialog.open) figureDialog.showModal();
+}
+
+function openSvgModal(svgId) {
+  const def = DIAGRAMS[svgId];
+  const st = getDiagramState(svgId);
+  zoomLevel = 1;
+  figureTitle.textContent = def.title;
+  figureCaption.textContent = def.subtitle;
+  figureStage.innerHTML = `<div id="zoom-target" style="width:100%;max-width:980px;margin:0 auto">${def.renderSvg({ variant: st.variant, masked: false, revealed: new Set(def.order), activeId: null })}</div>`;
+  if (!figureDialog.open) figureDialog.showModal();
+}
+
+function applyZoom() {
+  const target = document.getElementById('zoom-target');
+  if (!target) return;
+  if (zoomLevel === 1) {
+    target.style.transform = '';
+    target.style.maxWidth = target.tagName === 'IMG' ? '100%' : '980px';
+  } else {
+    target.style.maxWidth = 'none';
+    target.style.transform = `scale(${zoomLevel})`;
+    target.style.transformOrigin = 'top left';
+  }
+  document.getElementById('zoom-reset').textContent = `${Math.round(zoomLevel * 100)}%`;
+}
+
+function initModalsAndGlobalControls() {
+  document.getElementById('zoom-in').addEventListener('click', () => { zoomLevel = Math.min(2.5, zoomLevel + 0.25); applyZoom(); });
+  document.getElementById('zoom-out').addEventListener('click', () => { zoomLevel = Math.max(0.75, zoomLevel - 0.25); applyZoom(); });
+  document.getElementById('zoom-reset').addEventListener('click', () => { zoomLevel = 1; applyZoom(); });
+  document.getElementById('figure-close').addEventListener('click', () => figureDialog.close());
+
+  document.getElementById('btn-settings').addEventListener('click', () => {
+    const note = document.getElementById('storage-state-note');
+    note.textContent = storageOk ? 'Прогресс и выбранная тема сохраняются локально в браузере.' : 'Локальное хранилище недоступно – используйте экспорт JSON.';
+    document.getElementById('btn-reset-confirm').hidden = true;
+    document.getElementById('reset-feedback').textContent = '';
+    document.getElementById('backup-feedback').textContent = '';
+    if (!settingsDialog.open) settingsDialog.showModal();
+  });
+  document.getElementById('settings-close').addEventListener('click', () => settingsDialog.close());
+
+  document.getElementById('btn-search-jump').addEventListener('click', () => {
+    if (!['catalog', 'question'].includes(parseRoute().name)) {
+      window.location.hash = '#/catalog';
+      setTimeout(() => document.getElementById('catalog-search')?.focus(), 60);
+    } else {
+      document.getElementById('catalog-search')?.focus();
+    }
+  });
+
+  // Экспорт JSON
+  document.getElementById('btn-export-progress').addEventListener('click', () => {
+    const payload = {
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      progress,
+      schemes: [...masteredSchemes],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tactics-progress-${dayKey()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    document.getElementById('backup-feedback').textContent = 'Файл с прогрессом сохранён.';
+  });
+
+  // Импорт JSON
+  document.getElementById('input-import-progress').addEventListener('change', async ev => {
+    const file = ev.target.files?.[0];
+    const fb = document.getElementById('backup-feedback');
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (data && typeof data.progress === 'object') {
+        progress = data.progress;
+        saveJson(STORAGE.progress, progress);
+      }
+      if (Array.isArray(data?.schemes)) {
+        masteredSchemes = new Set(data.schemes.filter(n => REQUIRED_SCHEME_NUMS.includes(Number(n))).map(Number));
+        saveJson(STORAGE.schemes, [...masteredSchemes]);
+      }
+      fb.textContent = 'Прогресс успешно загружен.';
+      renderRoute({ preserveScroll: true });
+    } catch {
+      fb.textContent = 'Не удалось прочитать файл JSON. Проверьте формат резервной копии.';
+    }
+    ev.target.value = '';
+  });
+
+  // Сброс данных (с подтверждением)
+  const resetBtn = document.getElementById('btn-reset-progress');
+  const confirmBtn = document.getElementById('btn-reset-confirm');
+  resetBtn.addEventListener('click', () => {
+    confirmBtn.hidden = false;
+    confirmBtn.focus();
+  });
+  confirmBtn.addEventListener('click', () => {
+    progress = {};
+    masteredSchemes = new Set();
+    ticketUsed = new Set();
+    saveJson(STORAGE.progress, progress);
+    saveJson(STORAGE.schemes, []);
+    saveJson(STORAGE.deck, []);
+    confirmBtn.hidden = true;
+    document.getElementById('reset-feedback').textContent = 'Весь прогресс очищен.';
+    renderRoute({ preserveScroll: true });
+  });
+
+  // Фоллбек закрытия по клику вне <dialog> (Safari, без поддержки closedby)
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutside = (e, dlg) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+      let downOut = false;
+      dlg.addEventListener('pointerdown', e => { downOut = isOutside(e, dlg); });
+      dlg.addEventListener('pointerup', e => { if (downOut && isOutside(e, dlg)) dlg.close(); });
     }
   }
 
-  function stop() {
-    clearInterval(interval);
-    interval = undefined;
-  }
+  // Клавиатурные сокращения
+  document.addEventListener('keydown', ev => {
+    if (figureDialog.open || settingsDialog.open) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
 
-  toggle.addEventListener('click', () => {
-    if (interval !== undefined) {
-      tick();
-      stop();
-      if (remaining) toggle.textContent = 'Продолжить';
+    const r = parseRoute();
+    if (ev.key === '/') {
+      ev.preventDefault();
+      if (!['catalog', 'question'].includes(r.name)) {
+        window.location.hash = '#/catalog';
+        setTimeout(() => document.getElementById('catalog-search')?.focus(), 60);
+      } else {
+        document.getElementById('catalog-search')?.focus();
+      }
       return;
     }
-    if (remaining === 0) remaining = 90000;
-    deadline = Date.now() + remaining;
-    interval = setInterval(tick, 150);
-    reset.hidden = false;
-    toggle.textContent = 'Пауза';
-    display();
-  });
-  reset.addEventListener('click', () => {
-    stop();
-    remaining = 90000;
-    toggle.textContent = 'Запустить';
-    toggle.focus();
-    reset.hidden = true;
-    display();
-  });
-  cancelTimer = stop;
-}
 
-function showPracticeSummary() {
-  const { stats, queue } = practice;
-  const today = dayKey();
-  const next = Object.values(progress).map(item => item.due).filter(due => due > today).sort()[0];
-  const upcoming = next ? `Ближайшее запланированное повторение – ${dateFormat.format(new Date(`${next}T12:00:00`))}.` : '';
-  const ended = queue.length > 0;
-  const lessonIndex = lessons.findIndex(lesson => lesson.id === route.params.get('lesson'));
-  const nextLesson = lessonIndex >= 0 ? lessons[lessonIndex + 1] : null;
-  view.innerHTML = `${pageHeading(ended ? 'Сессия завершена' : 'Очередь на сегодня пуста')}
-    <section class="panel method">
-      ${ended ? `<p>За эту сессию оценено ${stats.rated} из ${queue.length}. Уверенных ответов – ${stats.high}.</p>` : ''}
-      ${calculateStats().due ? '<p>Есть вопросы, которые можно повторить сегодня.</p>' : upcoming ? `<p>${escapeHtml(upcoming)}</p>` : ''}
-      <div class="actions">
-        ${lessonIndex >= 0 ? `<a class="button primary" href="${nextLesson ? `#learn?id=${nextLesson.id}` : '#learn'}">${nextLesson ? 'Следующий урок' : 'К маршруту'}</a>
-          <button class="button secondary" type="button" id="repeat-lesson">Повторить карточки урока</button>` : ''}
-        ${lessonIndex < 0 && (calculateStats().due || calculateStats().newCount) ? '<button class="button primary" type="button" id="restart-practice">Продолжить тренировку</button>' : ''}
-        <a href="#catalog" class="button secondary">Все карточки</a>
-        ${lessonIndex < 0 && route.params.get('scope') !== 'all' ? '<a href="#practice?scope=all" class="button quiet">Пройти все карточки</a>' : ''}
-      </div>${storageNotice()}
-    </section>`;
-  view.querySelector('#restart-practice')?.addEventListener('click', () => {
-    if (route.params.size) location.hash = 'practice';
-    else renderPractice(route.params, true);
+    if (r.name === 'practice') {
+      if (ev.code === 'Space' && !practiceState.showAnswer && practiceState.queue[practiceState.idx]) {
+        ev.preventDefault();
+        practiceState.showAnswer = true;
+        renderPractice();
+      } else if (practiceState.showAnswer && ['1', '2', '3'].includes(ev.key)) {
+        ev.preventDefault();
+        submitPracticeRate({ 1: 'low', 2: 'mid', 3: 'high' }[ev.key]);
+      }
+      return;
+    }
+
+    if (r.name === 'question') {
+      if (ev.key === 'ArrowLeft' && r.num > 1) window.location.hash = `#/q/${r.num - 1}`;
+      if (ev.key === 'ArrowRight' && r.num < 31) window.location.hash = `#/q/${r.num + 1}`;
+    }
   });
-  view.querySelector('#repeat-lesson')?.addEventListener('click', () => renderPractice(route.params, true));
-}
-
-function renderPractice(params, restart = false) {
-  cancelTimer();
-  const key = params.toString();
-  if (restart || practice?.key !== key) {
-    practice = { key, queue: createQueue(params), index: 0, stats: { rated: 0, high: 0 } };
-  }
-  const { index, queue } = practice;
-  const question = byId.get(queue[index]);
-  if (!question) {
-    showPracticeSummary();
-    if (restart) focusHeading();
-    return;
-  }
-  view.innerHTML = `<div class="study-layout">
-    <article class="panel question-card study-main" aria-labelledby="question-title">
-      <div class="question-meta"><span class="tag">${escapeHtml(topics[question.topic])}</span><span class="muted small">Вопрос ${questionNumber(question)}</span></div>
-      <h1 class="question-title" id="question-title">${escapeHtml(question.question)}</h1>
-      <p class="muted question-intro">Ответьте вслух своими словами, затем сверьтесь с разбором.</p>
-      <div class="actions">
-        <button class="button primary" id="reveal" type="button" aria-controls="answer" aria-expanded="false">Сверить ответ</button>
-        <button class="button secondary" id="hint-toggle" type="button" aria-controls="hint" aria-expanded="false">Показать план</button>
-      </div>
-      <div class="hint" id="hint" hidden><p><strong>План ответа</strong><br>${escapeHtml(question.hint)}</p></div>
-      <section class="answer" id="answer" hidden>${answerMarkup(question)}${ratingMarkup()}</section>
-    </article>
-    <aside class="panel study-side" aria-label="Сессия">
-      <h2 class="block-title">Тренировка</h2>
-      <div class="progress-line"><span>Вопрос в сессии</span><strong>${index + 1} из ${queue.length}</strong></div>
-      <progress class="card-progress" value="${index}" max="${queue.length}" aria-label="Завершено в сессии"></progress>
-      <button class="button quiet" id="skip" type="button">Пропустить</button>
-      ${timerMarkup()}${storageNotice()}
-    </aside>
-  </div>`;
-  attachTimer();
-  if (restart) focusHeading();
-  const hint = view.querySelector('#hint');
-  const hintToggle = view.querySelector('#hint-toggle');
-  hintToggle.addEventListener('click', () => {
-    hint.hidden = !hint.hidden;
-    hintToggle.setAttribute('aria-expanded', String(!hint.hidden));
-    hintToggle.textContent = hint.hidden ? 'Показать план' : 'Скрыть план';
-  });
-  const reveal = view.querySelector('#reveal');
-  const answer = view.querySelector('#answer');
-  reveal.addEventListener('click', () => {
-    answer.hidden = !answer.hidden;
-    reveal.setAttribute('aria-expanded', String(!answer.hidden));
-    reveal.textContent = answer.hidden ? 'Сверить ответ' : 'Скрыть ответ';
-    if (!answer.hidden) answer.querySelector('.answer-heading').focus();
-  });
-
-  function advance() {
-    practice.index += 1;
-    renderPractice(params);
-    focusHeading();
-  }
-
-  view.querySelector('#skip').addEventListener('click', advance);
-  view.querySelectorAll('[data-grade]').forEach(button => button.addEventListener('click', () => {
-    const grade = button.dataset.grade;
-    record(question.id, grade);
-    practice.stats.rated += 1;
-    if (grade === 'high') practice.stats.high += 1;
-    signal(`${gradeLabels[grade]}. Следующее повторение – ${gradeTimes[grade]}.`);
-    advance();
-  }));
-}
-
-function shuffle(items) {
-  const shuffled = [...items];
-  for (let index = shuffled.length - 1; index > 0; index -= 1) {
-    const other = Math.floor(Math.random() * (index + 1));
-    [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
-  }
-  return shuffled;
-}
-
-function newTicket() {
-  const previousIds = ticket?.ids ?? [];
-  const ids = shuffle(Object.keys(topics)).slice(0, 3).map(topic => {
-    const group = questions.filter(question => question.topic === topic);
-    const fresh = group.filter(question => !previousIds.includes(question.id));
-    return shuffle(fresh.length ? fresh : group)[0].id;
-  });
-  ticket = { ids, index: 0, graded: {}, gradeBaseline: {}, lastSaved: {} };
-  renderTicket();
-  focusHeading();
-}
-
-function renderTicket() {
-  cancelTimer();
-  if (!ticket) {
-    view.innerHTML = `${pageHeading('Пробный билет', 'Три вопроса из разных разделов. Разбор откроется после завершения билета.')}
-      <section class="panel method">
-        <h2 class="block-title">Репетиция зачёта</h2>
-        ${readinessMarkup()}
-        <ol class="ticket-list"><li>Вытяните билет. Вопросы будут появляться по одному.</li><li>Отвечайте вслух. Можно запустить таймер на 90 секунд.</li><li>После последнего вопроса сверьтесь с ответами и оцените себя.</li></ol>
-        <div class="actions"><button class="button primary" id="new-ticket" type="button">Вытянуть билет</button>
-          ${readyForTicket() ? '' : '<a class="button secondary" href="#learn">Сначала пройти основу</a>'}</div>
-      </section>`;
-    view.querySelector('#new-ticket').addEventListener('click', newTicket);
-    return;
-  }
-  const question = byId.get(ticket.ids[ticket.index]);
-  if (!question) {
-    renderTicketReview();
-    return;
-  }
-  view.innerHTML = `<div class="study-layout">
-    <article class="panel question-card study-main" aria-labelledby="question-title">
-      <div class="question-meta"><span class="tag">${escapeHtml(topics[question.topic])}</span><span class="small muted">Вопрос ${questionNumber(question)}</span></div>
-      <h1 class="question-title" id="question-title">${escapeHtml(question.question)}</h1>
-      <p class="muted question-intro">Ответьте вслух. Сверка откроется в конце билета.</p>
-      <div class="actions"><button type="button" class="button primary" id="next-ticket">${ticket.index + 1 === ticket.ids.length ? 'Завершить и сверить' : 'Следующий вопрос'}</button>
-        ${ticket.index ? '<button type="button" class="button quiet" id="previous-ticket">Предыдущий вопрос</button>' : ''}</div>
-    </article>
-    <aside class="panel" aria-label="Пробный билет"><h2 class="block-title">Пробный билет</h2>
-      <p class="ticket-step">Вопрос <strong>${ticket.index + 1} из ${ticket.ids.length}</strong></p>${timerMarkup()}</aside>
-    </div>`;
-  attachTimer();
-  view.querySelector('#next-ticket').addEventListener('click', () => {
-    ticket.index += 1;
-    renderTicket();
-    focusHeading();
-  });
-  view.querySelector('#previous-ticket')?.addEventListener('click', () => {
-    ticket.index -= 1;
-    renderTicket();
-    focusHeading();
-  });
-}
-
-function renderTicketReview() {
-  const gradeCount = Object.keys(ticket.graded).length;
-  view.innerHTML = `${pageHeading('Разбор билета', 'Сравните свои ответы с разбором и отметьте результат. Самооценка попадёт в общую очередь повторения.')}
-    <section class="panel summary-card method">
-      <p class="progress-line" id="ticket-count">Оценено ${gradeCount} из ${ticket.ids.length}</p>
-      <div class="actions"><button type="button" class="button primary" id="new-ticket">Вытянуть новый билет</button>
-        <a href="#home" class="button secondary">Посмотреть прогресс</a></div>${storageNotice()}
-    </section>
-    <div class="method">${ticket.ids.map((id, index) => {
-      const question = byId.get(id);
-      return `<article data-result="${id}" class="panel result-item"><details ${index === 0 ? 'open' : ''}>
-        <summary>${index + 1}. ${escapeHtml(question.question)}</summary><div class="answer">${answerMarkup(question)}${ratingMarkup(ticket.graded[id] ?? '')}
-          <p class="small"><a class="text-link" href="#practice?id=${id}">Повторить карточку</a></p></div>
-      </details></article>`;
-    }).join('')}</div>`;
-  view.querySelector('#new-ticket').addEventListener('click', newTicket);
-  view.querySelectorAll('[data-result]').forEach(item => {
-    const id = item.dataset.result;
-    const buttons = item.querySelectorAll('[data-grade]');
-    buttons.forEach(button => button.addEventListener('click', () => {
-      const grade = button.dataset.grade;
-      if (ticket.graded[id] === grade) return;
-      if (!ticket.graded[id] || progress[id] !== ticket.lastSaved[id]) ticket.gradeBaseline[id] = progress[id] ?? null;
-      record(id, grade, ticket.gradeBaseline[id]);
-      ticket.lastSaved[id] = progress[id];
-      ticket.graded[id] = grade;
-      buttons.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
-      item.querySelector('.rate-note').textContent = `Следующее повторение – ${gradeTimes[grade]}.`;
-      view.querySelector('#ticket-count').textContent = `Оценено ${Object.keys(ticket.graded).length} из ${ticket.ids.length}`;
-      signal(`${gradeLabels[grade]}. Следующее повторение – ${gradeTimes[grade]}.`);
-    }));
-  });
-}
-
-function renderMethod() {
-  view.innerHTML = `<div class="method">${pageHeading('Метод и источники')}
-    <section class="panel"><h2 class="block-title">Как устроена тренировка</h2>
-      <p>Попытка воспроизвести ответ по памяти помогает дольше удерживать материал. Повторения в разные дни дают возможность проверить себя снова. План ответа открывается по запросу, краткий разбор – после устной попытки.</p>
-      <p>После отметки «Не вспомнил» вопрос вернётся сегодня, после частичного ответа – завтра. Уверенный ответ откладывает вопрос на 3 дня. Следующие уверенные ответы в разные дни увеличивают интервал до 7, 14 и 30 дней. Очередь предлагает вопросы к повторению, затем новые.</p>
-      <p>Самооценка и даты повторения сохраняются в этом браузере.</p>
-      <ul class="small">
-        <li><a href="https://journals.sagepub.com/doi/10.1111/j.1467-9280.2006.01693.x">Roediger и Karpicke, 2006. Test-Enhanced Learning</a></li>
-        <li><a href="https://doi.org/10.1177/1529100612453266">Dunlosky и соавт., 2013. Improving Students’ Learning With Effective Learning Techniques</a></li>
-      </ul>
-    </section>
-    <section class="panel"><h2 class="block-title">Границы программы</h2>
-      <p>Тренажёр содержит ${questions.length} авторских вопросов по теории, организационным понятиям, связи и гражданской защите. Формулировки и билеты тренировочные. Для части карточек указаны номера близких тем из примерного перечня к зачёту.</p>
-      <ul class="small">${Object.values(sources).map(source => `<li>${source.url ? `<a href="${escapeHtml(source.url)}">${escapeHtml(source.label)}</a>` : escapeHtml(source.label)}</li>`).join('')}</ul>
-    </section></div>`;
-}
-
-function renderRoute(initial = false) {
-  cancelTimer();
-  cancelTimer = () => {};
-  const [target, search] = location.hash.slice(1).split('?');
-  const params = new URLSearchParams(search);
-  const name = ['home', 'learn', 'syllabus', 'practice', 'catalog', 'connections', 'ticket', 'method'].includes(target) ? target : 'home';
-  if (route?.name === 'practice' && name !== 'practice' && practice?.index >= practice?.queue.length) practice = null;
-  route = { name, params };
-  document.querySelectorAll('[data-nav]').forEach(link => {
-    if (link.dataset.nav === (name === 'practice' && params.has('lesson') ? 'learn' : name === 'practice' ? 'catalog' : name)) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  });
-  const title = { home: 'Подготовка к зачёту', learn: 'Подготовка с нуля', syllabus: 'Программа зачёта', practice: 'Тренировка', catalog: 'Карточки для тренировки', connections: 'Карта связей', ticket: 'Пробный билет', method: 'Метод и источники' };
-  document.title = `Общая тактика – ${title[name]}`;
-  if (name === 'home') renderHome();
-  else if (name === 'learn') renderLearn(params);
-  else if (name === 'syllabus') renderSyllabus(params);
-  else if (name === 'catalog') renderCatalog(params);
-  else if (name === 'connections') renderConnections(params);
-  else if (name === 'practice') renderPractice(params);
-  else if (name === 'ticket') renderTicket();
-  else renderMethod();
-  if (!initial) focusHeading();
 }
 
 window.addEventListener('hashchange', () => renderRoute());
-document.querySelector('.skip-link').addEventListener('click', event => {
-  event.preventDefault();
-  document.querySelector('#content').focus();
+window.addEventListener('DOMContentLoaded', () => {
+  initModalsAndGlobalControls();
+  renderRoute();
 });
-renderRoute(true);

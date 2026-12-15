@@ -2,60 +2,163 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f8f2">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Тренажёр устного ответа по общей тактике: теория, терминология и интервальное повторение.">
-  <title>Общая тактика – подготовка к зачёту</title>
-  <script src="./theme.js"></script>
+  <script>
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('tactics-study-v2-theme'); } catch (e) {}
+      var value = (saved === 'light' || saved === 'dark') ? saved : 'light dark';
+      document.querySelector('meta[name="color-scheme"]').content = value;
+      if (saved === 'light' || saved === 'dark') {
+        document.documentElement.dataset.theme = saved;
+      } else {
+        document.documentElement.removeAttribute('data-theme');
+      }
+    })();
+  </script>
+  <meta name="description" content="Полный справочник, интерактивные тактические схемы, оригиналы рисунков и тренажёр к зачёту по общей тактике (31 вопрос, ТПУ 2016).">
+  <title>Общая тактика – 31 вопрос к зачёту</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=PT+Serif:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
-  <link rel="stylesheet" href="./dark-theme.css">
-  <script defer src="./questions.js"></script>
-  <script defer src="./curriculum.js"></script>
-  <script defer src="./connections.js"></script>
-  <script defer src="./app.js"></script>
+  <script defer src="./theme.js"></script>
+  <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#content">К содержанию</a>
-  <header class="top">
-    <div class="shell top-inner">
-      <a class="brand" href="#home" aria-label="Общая тактика, главная"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span><span>Общая тактика</span></a>
-      <div class="top-tools">
-        <nav class="nav" aria-label="Разделы">
-          <a href="#learn" data-nav="learn">С нуля</a>
-          <a href="#catalog" data-nav="catalog">Карточки</a>
-          <a href="#syllabus" data-nav="syllabus">Программа</a>
-          <a href="#connections" data-nav="connections">Связи</a>
-          <a href="#ticket" data-nav="ticket">Билет</a>
-        </nav>
-        <button class="theme-toggle" type="button" aria-pressed="false" aria-label="Тёмная тема" title="Тёмная тема"><span aria-hidden="true">☾</span></button>
+  <a class="skip-link" href="#main-view">К содержанию</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#/catalog" aria-label="Общая тактика – все вопросы">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <rect x="2" y="2" width="24" height="24" rx="4" stroke="currentColor" stroke-width="1.8"/>
+            <line x1="2" y1="14" x2="26" y2="14" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.45"/>
+            <line x1="14" y1="2" x2="14" y2="26" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.45"/>
+            <polygon points="8,20 14,7 20,20" stroke="var(--tactical-red)" stroke-width="2" fill="none"/>
+          </svg>
+        </span>
+        <span class="brand-text">Общая тактика</span>
+      </a>
+
+      <nav class="top-nav" aria-label="Основные разделы">
+        <a href="#/catalog" data-nav="catalog">Вопросы</a>
+        <a href="#/practice" data-nav="practice">Тренировка</a>
+        <a href="#/schemes" data-nav="schemes">Схемы и цифры</a>
+        <a href="#/exam" data-nav="exam">Билет / 15 мин</a>
+      </nav>
+
+      <div class="header-tools">
+        <button type="button" class="icon-btn" id="btn-search-jump" aria-label="Поиск по вопросам" title="Поиск (/)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-theme-toggle" aria-label="Переключить тему" title="Светлая / тёмная тема">
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-settings" aria-label="Настройки и прогресс" title="Настройки и экспорт прогресса">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
       </div>
     </div>
   </header>
-  <main class="shell" id="content" tabindex="-1">
-    <noscript><p class="panel">Включите JavaScript в браузере, чтобы открыть тренажёр.</p></noscript>
-    <div id="view">
-      <section class="hero">
-        <div class="hero-body">
-          <p class="kicker"><span></span> Подготовка к зачёту</p>
-          <h1>Общая тактика<span class="title-dot">.</span></h1>
-          <p class="lede">Начните с основных понятий. Затем попробуйте ответить вслух и вытяните пробный билет.</p>
-          <div class="actions">
-            <a class="button primary" href="#learn">Начать с нуля</a>
-            <a class="button secondary" href="#practice">Тренировка</a>
-          </div>
+
+  <main id="main-view" class="main-shell" tabindex="-1">
+    <noscript>
+      <p class="panel">Включите JavaScript в браузере, чтобы открыть справочник и тренажёр по 31 вопросу.</p>
+    </noscript>
+  </main>
+
+  <nav class="bottom-nav" aria-label="Нижняя навигация">
+    <a href="#/catalog" data-nav="catalog">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      <span>Вопросы</span>
+    </a>
+    <a href="#/practice" data-nav="practice">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 12l3 3 5-6"/></svg>
+      <span>Тренировка</span>
+    </a>
+    <a href="#/schemes" data-nav="schemes">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="4,18 12,5 20,18"/><line x1="12" y1="5" x2="12" y2="18"/></svg>
+      <span>Схемы</span>
+    </a>
+    <a href="#/exam" data-nav="exam">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>Билет</span>
+    </a>
+  </nav>
+
+  <p id="live-status" class="visually-hidden" role="status" aria-live="polite"></p>
+
+  <dialog id="figure-dialog" class="modal figure-modal" closedby="any" aria-labelledby="figure-dialog-title">
+    <div class="modal-head">
+      <h1 id="figure-dialog-title" class="modal-title">Просмотр схемы</h1>
+      <div class="zoom-controls" aria-label="Масштаб">
+        <button type="button" class="btn btn-sm" id="zoom-out" aria-label="Уменьшить">−</button>
+        <button type="button" class="btn btn-sm" id="zoom-reset">100%</button>
+        <button type="button" class="btn btn-sm" id="zoom-in" aria-label="Увеличить">+</button>
+        <button type="button" class="btn btn-sm" id="figure-close" aria-label="Закрыть просмотр">Закрыть</button>
+      </div>
+    </div>
+    <div class="figure-stage" id="figure-stage"></div>
+    <p class="modal-caption" id="figure-dialog-caption"></p>
+  </dialog>
+
+  <dialog id="settings-dialog" class="modal settings-modal" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="modal-head">
+      <h1 id="settings-dialog-title" class="modal-title">Настройки и прогресс</h1>
+      <button type="button" class="btn btn-sm" id="settings-close">Закрыть</button>
+    </div>
+    <div class="settings-body">
+      <section class="settings-group">
+        <h2>Оформление</h2>
+        <div class="seg-group" id="theme-segmented" role="group" aria-label="Выбор темы">
+          <button type="button" class="seg-btn" data-theme-choice="system">Система</button>
+          <button type="button" class="seg-btn" data-theme-choice="light">Светлая</button>
+          <button type="button" class="seg-btn" data-theme-choice="dark">Тёмная</button>
         </div>
-        <section class="hero-plan" aria-labelledby="plan-title">
-          <div class="plan-heading"><h2 id="plan-title" class="block-title">Маршрут подготовки</h2><span class="tag" id="plan-count"></span></div>
-          <ol class="plan-list" id="home-plan"></ol>
-        </section>
+        <p class="muted small" id="storage-state-note"></p>
+      </section>
+
+      <section class="settings-group">
+        <h2>Резервная копия прогресса</h2>
+        <div class="btn-row">
+          <button type="button" class="btn" id="btn-export-progress">Скачать JSON</button>
+          <label class="btn file-btn">
+            Загрузить JSON
+            <input type="file" id="input-import-progress" accept="application/json,.json" hidden>
+          </label>
+        </div>
+        <p class="small muted" id="backup-feedback" role="status"></p>
+      </section>
+
+      <section class="settings-group">
+        <h2>Сброс данных</h2>
+        <div class="btn-row">
+          <button type="button" class="btn btn-danger" id="btn-reset-progress">Сбросить весь прогресс</button>
+          <button type="button" class="btn btn-danger-confirm" id="btn-reset-confirm" hidden>Да, очистить оценки и схемы</button>
+        </div>
+        <p class="small muted" id="reset-feedback" role="status"></p>
+      </section>
+
+      <section class="settings-group">
+        <h2>Клавиши</h2>
+        <dl class="shortcuts-list">
+          <div><dt><kbd>/</kbd></dt><dd>Фокус в поиск по вопросам</dd></div>
+          <div><dt><kbd>Space</kbd></dt><dd>Показать ответ в тренировке</dd></div>
+          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Оценить ответ (Забыл / С подсказкой / Сам)</dd></div>
+          <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Предыдущий / следующий вопрос</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Закрыть окно или очистить поиск</dd></div>
+        </dl>
+      </section>
+
+      <section class="settings-group">
+        <h2>Источник</h2>
+        <p class="small muted">Все 31 вопрос, нормативы, таблицы БЧС и иллюстрации сверены с учебным пособием В. Д. Горева и Н. А. Позднякова «Общая тактика» (ТПУ, 2016).</p>
       </section>
     </div>
-    <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
-  </main>
-  <footer class="shell footer">
-    <span>Общая тактика · Тренажёр устного ответа</span>
-    <a href="#method">Метод и источники</a>
-  </footer>
+  </dialog>
 </body>
 </html>
