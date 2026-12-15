@@ -91,6 +91,7 @@
   </nav>
 
   <p id="live-status" class="visually-hidden" role="status" aria-live="polite"></p>
+  <div id="abbr-popover" class="abbr-popover" role="dialog" aria-label="Расшифровка термина" hidden></div>
 
   <dialog id="figure-dialog" class="modal figure-modal" closedby="any" aria-labelledby="figure-dialog-title">
     <div class="modal-head">
@@ -112,6 +113,15 @@
       <button type="button" class="btn btn-sm" id="settings-close">Закрыть</button>
     </div>
     <div class="settings-body">
+      <section class="settings-group">
+        <h2>График повторений</h2>
+        <div class="seg-group" id="cadence-segmented" role="group" aria-label="Темп подготовки">
+          <button type="button" class="seg-btn" data-cadence-choice="sprint">Зачёт завтра (спринт)</button>
+          <button type="button" class="seg-btn" data-cadence-choice="week">3–7 дней</button>
+        </div>
+        <p class="small muted">В спринте «Ответил сам» возвращается через 1 день, «С подсказкой» – в этом же круге. В режиме «3–7 дней» интервалы: 2, 4 и 7 дней.</p>
+      </section>
+
       <section class="settings-group">
         <h2>Оформление</h2>
         <div class="seg-group" id="theme-segmented" role="group" aria-label="Выбор темы">
