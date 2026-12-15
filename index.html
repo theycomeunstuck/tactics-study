@@ -3,11 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#183b34">
+  <meta name="theme-color" content="#f7f8f2">
+  <meta name="color-scheme" content="light dark">
   <meta name="description" content="Тренажёр устного ответа по общей тактике: теория, терминология и интервальное повторение.">
   <title>Общая тактика – подготовка к зачёту</title>
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./dark-theme.css">
   <script defer src="./questions.js"></script>
+  <script defer src="./curriculum.js"></script>
+  <script defer src="./connections.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -15,11 +20,16 @@
   <header class="top">
     <div class="shell top-inner">
       <a class="brand" href="#home" aria-label="Общая тактика, главная"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span><span>Общая тактика</span></a>
-      <nav class="nav" aria-label="Разделы">
-        <a href="#home" data-nav="home">Подготовка</a>
-        <a href="#catalog" data-nav="catalog">Вопросы</a>
-        <a href="#ticket" data-nav="ticket">Пробный билет</a>
-      </nav>
+      <div class="top-tools">
+        <nav class="nav" aria-label="Разделы">
+          <a href="#learn" data-nav="learn">С нуля</a>
+          <a href="#catalog" data-nav="catalog">Карточки</a>
+          <a href="#syllabus" data-nav="syllabus">Программа</a>
+          <a href="#connections" data-nav="connections">Связи</a>
+          <a href="#ticket" data-nav="ticket">Билет</a>
+        </nav>
+        <button class="theme-toggle" type="button" aria-pressed="false" aria-label="Тёмная тема" title="Тёмная тема"><span aria-hidden="true">☾</span></button>
+      </div>
     </div>
   </header>
   <main class="shell" id="content" tabindex="-1">
@@ -28,14 +38,17 @@
       <section class="hero">
         <div class="hero-body">
           <p class="kicker"><span></span> Подготовка к зачёту</p>
-          <h1>Общая<br class="hero-break"> тактика<span class="title-dot">.</span></h1>
-          <p class="lede">Теория и терминология. Отвечайте вслух, сверяйтесь с разбором и возвращайтесь к вопросам, которые сложнее вспомнить.</p>
+          <h1>Общая тактика<span class="title-dot">.</span></h1>
+          <p class="lede">Начните с основных понятий. Затем попробуйте ответить вслух и вытяните пробный билет.</p>
           <div class="actions">
-            <a class="button primary" href="#practice">Начать тренировку <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="#ticket">Вытянуть билет</a>
+            <a class="button primary" href="#learn">Начать с нуля</a>
+            <a class="button secondary" href="#practice">Тренировка</a>
           </div>
         </div>
-        <div class="hero-art"><img class="hero-image" src="./assets/study-desk.webp" alt="" width="1000" height="1250" fetchpriority="high"></div>
+        <section class="hero-plan" aria-labelledby="plan-title">
+          <div class="plan-heading"><h2 id="plan-title" class="block-title">Маршрут подготовки</h2><span class="tag" id="plan-count"></span></div>
+          <ol class="plan-list" id="home-plan"></ol>
+        </section>
       </section>
     </div>
     <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
